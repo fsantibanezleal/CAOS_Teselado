@@ -172,6 +172,10 @@ class Codec(ABC):
         want = domain.shape if domain.shape is not None else (domain.n_values,)
         return flat.reshape(want)
 
+    def decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
+        """The field decoded from the leading streams of ``prefixes[level]``; a codec without prefixes refuses."""
+        raise DescriptionError(f"codec {self.id} is not progressive")
+
 
 def register(cls: type[Codec]) -> type[Codec]:
     """Add a codec class to the registry under its ``id``; usable as a decorator."""
