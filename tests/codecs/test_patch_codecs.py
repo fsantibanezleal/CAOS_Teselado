@@ -267,3 +267,23 @@ def test_legendre_beats_zero_degree_on_a_polynomial_field():
     low = get("legendre", max_degree=0).encode(x, dom, eps)
     assert full.payload_bits < low.payload_bits
     assert max_error(c, full, dom, x) <= eps
+
+
+@pytest.mark.parametrize("kind", ["grid1", "grid2", "grid3"])
+def test_field_level_choice_not_worse_than_any_fixed_degree(kind):
+    dom = make_domain(kind)
+    x = field_for(dom)
+    eps = 1e-3 * _span(x)
+    chosen = get("legendre").encode(x, dom, eps)
+    fixed = {}
+    for d in range(5):
+        c = get("legendre", fixed_degree=d)
+        desc = c.encode(x, dom, eps)
+        assert max_error(c, Description.from_bytes(desc.to_bytes()), dom, x) <= eps
+        fixed[d] = desc.payload_bits
+    print(f"legendre {kind}: chosen {chosen.payload_bits}, fixed {fixed}")
+    assert chosen.payload_bits <= 1.02 * min(fixed.values())
+    assert get("legendre", fixed_degree=None).params == {"patch": 8, "max_degree": 4}
+    assert get("legendre", fixed_degree=2).params["fixed_degree"] == 2
+    with pytest.raises(ValueError):
+        get("legendre", fixed_degree=5)
