@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- Python 3.11 or newer: Python 3.10 reached its end of life in October 2026, and the zfpy binding of the
+  `codecs` extra publishes wheels only from Python 3.11.
+
 ### Added
 - Package scaffold, domains (grid, latlon, mesh2d, point cloud), region trees, the error-bounded quantizer,
   static-model entropy coding, the description container (contract description 1.0.0), metrics, the codec
