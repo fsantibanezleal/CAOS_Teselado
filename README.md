@@ -43,7 +43,7 @@ print(len(blob), Description.from_bytes(blob).bpv)           # bytes and payload
 ## Container layout
 
 `b"TSD1" + uint32_le(len(header)) + header + streams`. The header is canonical JSON (sorted keys, compact
-separators, UTF-8) that validates against `teselado/schemas/description.schema.json` (contract description 1.0.0):
+separators, UTF-8) that validates against `teselado/schemas/description.schema.json` (contract description 1.1.0):
 codec id and parameters, the domain with its content hash, the value dtype and range, the bound, optional
 conservation, the streams with offsets, bytes and counts, progressive prefixes, and `payload_bits`. The streams follow
 in header order; `payload_bits` is eight times their total size, so it is the rate of the field.

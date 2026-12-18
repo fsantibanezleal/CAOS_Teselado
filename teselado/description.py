@@ -1,4 +1,4 @@
-"""The description container (contract description 1.0.0).
+"""The description container (contract description 1.1.0).
 
 Layout: ``b"TSD1" + uint32_le(len(header)) + header + streams`` with the header in canonical JSON (sorted keys,
 separators ``,`` and ``:``, UTF-8) and the streams concatenated in header order. The header is validated against
@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+import zlib
 from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib import resources
@@ -81,6 +82,8 @@ def _schema_errors(value: Any, schema: dict[str, Any], path: str) -> list[str]:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if "minimum" in schema and value < schema["minimum"]:
             errs.append(f"{path}: {value} is below the minimum {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            errs.append(f"{path}: {value} is above the maximum {schema['maximum']}")
         if "exclusiveMinimum" in schema and not value > schema["exclusiveMinimum"]:
             errs.append(f"{path}: {value} must be greater than {schema['exclusiveMinimum']}")
     if isinstance(value, dict):
@@ -148,6 +151,7 @@ def make_header(
                 "offset": offset,
                 "bytes": len(s.data),
                 "count": int(s.count),
+                "crc32": zlib.crc32(s.data),
             }
         )
         offset += len(s.data)
@@ -274,6 +278,9 @@ class Description:
         if len(body) > need:
             raise DescriptionError(f"{len(body) - need} trailing bytes after the last stream")
         streams = [(s["name"], body[s["offset"] : s["offset"] + s["bytes"]]) for s in header["streams"]]
+        for s, (name, chunk) in zip(header["streams"], streams):
+            if "crc32" in s and zlib.crc32(chunk) != s["crc32"]:
+                raise DescriptionError(f"stream {name!r} fails its crc32 check: the container is corrupted")
         return cls(header, streams)
 
     # accessors --------------------------------------------------------------------------------------------------

@@ -206,3 +206,54 @@ def test_container_rules_beyond_the_schema():
     check(lambda h: h.update(prefixes=[{"level": 0, "streams": 9, "bits": 9, "bound": 1}]))
     # and the valid header passes
     Description.check_header(copy.deepcopy(schema_valid))
+
+
+# contract description 1.1.0: per-stream CRC-32 ---------------------------------------------------------------------
+
+
+def test_make_header_writes_a_crc32_per_stream():
+    import zlib
+
+    d = _desc()
+    for entry, (_, data) in zip(d.header["streams"], d.streams):
+        assert entry["crc32"] == zlib.crc32(data)
+
+
+def test_a_flipped_stream_bit_is_refused_by_from_bytes():
+    blob = bytearray(_desc().to_bytes())
+    blob[-7] ^= 0x10  # inside stream "b"
+    with pytest.raises(DescriptionError, match="crc32"):
+        Description.from_bytes(bytes(blob))
+
+
+def test_every_single_bit_flip_in_the_streams_of_a_real_description_is_detected():
+    d = Domain.grid((32, 24))
+    x = np.cumsum(np.random.default_rng(3).normal(size=(32, 24)), axis=0)
+    codec = get("lorenzo")
+    blob = codec.encode(x, d, 1e-2).to_bytes()
+    hl = struct.unpack("<I", blob[4:8])[0]
+    start = 8 + hl
+    rng = np.random.default_rng(4)
+    for pos in rng.integers(start, len(blob), size=300):
+        bad = bytearray(blob)
+        bad[int(pos)] ^= 1 << int(rng.integers(0, 8))
+        with pytest.raises(DescriptionError):
+            codec.decode(Description.from_bytes(bytes(bad)), d)
+
+
+def test_a_header_without_crc32_still_reads():
+    h = copy.deepcopy(_desc().header)
+    for s in h["streams"]:
+        del s["crc32"]
+    body = b"\x01" * 10 + b"\x02" * 6
+    got = Description.from_bytes(_raw(h, body))
+    assert got.stream("a") == b"\x01" * 10
+
+
+def test_crc32_must_be_an_unsigned_32_bit_integer():
+    validator = jsonschema.Draft202012Validator(header_schema())
+    h = copy.deepcopy(_desc().header)
+    h["streams"][0]["crc32"] = 2**32
+    assert not validator.is_valid(h)
+    with pytest.raises(DescriptionError):
+        Description.check_header(h)
