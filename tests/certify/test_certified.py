@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _encode(x, domain, eps, tau, **kw):
-    keys = ("base", "base_params", "beta", "regions", "block", "functionals", "target_prediction")
+    keys = ("base", "base_params", "beta", "anchor", "regions", "block", "functionals", "target_prediction")
     params = {k: kw.pop(k) for k in keys if k in kw}
     codec = get("certified", **params)
     return codec, codec.encode(x, domain, eps, tau=tau, **kw)
@@ -154,7 +154,8 @@ def test_exact_regions_when_no_level_can_reach_the_target(rng):
     eps = 1e-3 * float(x.max() - x.min())
     lab, R, w, W = region_weights(dom, block=8)
     tau = 0.002 * eps * float(W.max())
-    codec, desc = _encode(x, dom, eps, tau, block=8, beta=1e-4)
+    # the mean anchor would avoid the exact regions this test is about
+    codec, desc = _encode(x, dom, eps, tau, block=8, beta=1e-4, anchor="none")
     levels = _levels(desc, R)
     assert (levels == 4).sum() == desc.header["codec"]["params"]["exact_regions"] > 0
     y = codec.decode(Description.from_bytes(desc.to_bytes()), dom)
