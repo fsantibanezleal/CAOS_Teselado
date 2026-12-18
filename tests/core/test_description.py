@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import teselado
-from teselado.codecs import available, get
+from teselado.codecs import NotApplicableError, available, get
 from teselado.description import (
     Description,
     DescriptionError,
@@ -166,9 +166,14 @@ def test_headers_validate_against_the_schema():
     ]
     for codec_id in available():
         codec = get(codec_id)
+        if getattr(codec, "trainable", False):
+            continue  # needs a fitted state; tests/codecs/test_headers.py covers the trainable codecs
         for dom, x in cases:
             kw = {"tau": 0.5} if codec.supports_conservation else {}  # conserving codecs need a tolerance
-            desc = codec.encode(x, dom, 1e-2, eps_rel=1e-3, value_range=(float(x.min()), float(x.max())), **kw)
+            try:
+                desc = codec.encode(x, dom, 1e-2, eps_rel=1e-3, value_range=(float(x.min()), float(x.max())), **kw)
+            except NotApplicableError:
+                continue  # e.g. sperr on a 1D array
             validator.validate(desc.header)
             validator.validate(Description.from_bytes(desc.to_bytes()).header)
     # our own built-in validator agrees with jsonschema on valid and invalid headers

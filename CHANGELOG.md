@@ -13,3 +13,7 @@
   Lorenzo codec.
 - `certified`: value-level marked refinement (only the fewest same-sign values of an infeasible region are re-coded) and
   the box share `beta="auto"` (the encoder keeps the share with the fewest payload bits), new default.
+- Established codecs: `zstd` (lossless reference), `sz3`, `zfp` and `sperr` wrapped in the description container with
+  verify-and-escape, and the patch codecs `patch-pca`, `shape-gain-vq` (trainable, with a hashed shared state) and
+  `legendre`, each holding the pointwise bound through an error-bounded residual; `NotApplicableError`; the libraries
+  are the optional extra `codecs`.
