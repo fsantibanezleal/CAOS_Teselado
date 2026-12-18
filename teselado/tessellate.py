@@ -253,14 +253,20 @@ def encode_tree(tree: CandidateTree, leaves) -> tuple[bytes, int]:
     return np.packbits(flags).tobytes(), int(flags.size)
 
 
-def decode_tree(tree: CandidateTree, data: bytes, count: int) -> np.ndarray:
-    """The leaves (node ids, pre-order) coded by ``count`` flags in ``data``; DescriptionError for a bad stream."""
-    count = int(count)
-    if len(data) != -(-count // 8):
-        raise DescriptionError(f"the tree stream holds {len(data)} bytes but {count} flags need {-(-count // 8)}")
+def decode_tree(tree: CandidateTree, data: bytes, count: int | None = None) -> np.ndarray:
+    """The leaves (node ids, pre-order) the flags in ``data`` code; DescriptionError for a bad stream.
+
+    ``count`` is the number of flags when the caller knows it; without it the traversal decides and the stream must
+    be exactly the flags it read, padded with zero bits to a byte.
+    """
     bits = np.unpackbits(np.frombuffer(bytes(data), dtype=np.uint8))
-    if bits[count:].any():
-        raise DescriptionError("the tree stream has set bits after its last flag")
+    if count is not None:
+        count = int(count)
+        if len(data) != -(-count // 8):
+            raise DescriptionError(
+                f"the tree stream holds {len(data)} bytes but {count} flags need {-(-count // 8)}"
+            )
+    avail = bits.size if count is None else count
     out: list[int] = []
     pos = 0
     stack = [0]
@@ -268,8 +274,8 @@ def decode_tree(tree: CandidateTree, data: bytes, count: int) -> np.ndarray:
         n = stack.pop()
         k = tree.kind[n]
         if k == DECISION:
-            if pos >= count:
-                raise DescriptionError(f"the tree stream ends early: it holds {count} flags and node {n} needs another")
+            if pos >= avail:
+                raise DescriptionError(f"the tree stream ends early: node {n} needs a flag after {pos}")
             flag = int(bits[pos])
             pos += 1
         else:
@@ -278,8 +284,10 @@ def decode_tree(tree: CandidateTree, data: bytes, count: int) -> np.ndarray:
             stack.extend(reversed(tree.children[n]))
         else:
             out.append(n)
-    if pos != count:
+    if count is not None and pos != count:
         raise DescriptionError(f"the tree stream holds {count} flags but the tessellation used {pos}")
+    if len(data) != -(-pos // 8) or bits[pos:].any():
+        raise DescriptionError(f"the tree stream has bytes or set bits after its {pos} flags")
     return np.asarray(out, dtype=np.int64)
 
 
@@ -413,31 +421,54 @@ def models_leaves(data: NodeData, leaves, levels) -> Models:
     )
 
 
+def leaf_cost_parts(data: NodeData, models: Models, level: int) -> dict[str, np.ndarray]:
+    """The terms of ``J_leaf(n, level)`` per node, in bits, by stream: ``levels``, ``means`` (against the parent's mean
+    index), ``gains``, ``bounds``, ``symbols`` (the digits of the first ``level`` quantizers) and ``residual``."""
+    tree, q = data.tree, data.q
+    n_nodes = tree.n_nodes
+    cs = np.concatenate([[0.0], np.cumsum(models.residual.cost(data.codes[level]))])
+    gain = models.gains.cost(data.j_g) if level >= 1 else np.full(n_nodes, models.gains.cost(np.zeros(1))[0])
+    if level >= 1:
+        bound = models.bounds.cost(data.jb[:, 1 : level + 1]).sum(axis=1)
+    else:
+        bound = models.bounds.cost(data.jb[:, 0])
+    digits = np.zeros(n_nodes)
+    for k in range(min(level, q)):
+        digits += models.digits[k].cost(data.digits[:, k, :]).sum(axis=1)
+    return {
+        "levels": models.levels.cost(np.full(n_nodes, level)),
+        "means": models.means.cost(mean_steps(tree, data.i_m)),
+        "gains": gain,
+        "bounds": bound,
+        "symbols": digits,
+        "residual": cs[data.ptr[1:]] - cs[data.ptr[:-1]],
+    }
+
+
 def leaf_costs(
     data: NodeData, models: Models, adapt_levels: bool = True, fixed_levels: int | None = None
 ) -> np.ndarray:
     """``J_leaf(n, l)`` in bits, shape (n_nodes, Q + 1): ``inf`` for a level that is not allowed and for the nodes that
     cannot be leaves."""
     tree, q = data.tree, data.q
-    n_nodes = tree.n_nodes
-    out = np.full((n_nodes, q + 1), _INF)
+    out = np.full((tree.n_nodes, q + 1), _INF)
     cand = tree.candidates
-    steps = mean_steps(tree, data.i_m)
-    cost_means = models.means.cost(steps)
-    cost_gain = models.gains.cost(data.j_g)
-    cost_gain0 = models.gains.cost(np.zeros(1, dtype=np.int64))[0]
-    cost_b = models.bounds.cost(data.jb)  # (n_nodes, Q + 1)
-    cost_d = np.zeros((n_nodes, q))
-    for k in range(q):
-        cost_d[:, k] = models.digits[k].cost(data.digits[:, k, :]).sum(axis=1)
     for lev in _allowed(q, adapt_levels, fixed_levels):
-        cs = np.concatenate([[0.0], np.cumsum(models.residual.cost(data.codes[lev]))])
-        resid = cs[data.ptr[1:]] - cs[data.ptr[:-1]]
-        bound = cost_b[:, 1 : lev + 1].sum(axis=1) if lev >= 1 else cost_b[:, 0]
-        digit = cost_d[:, :lev].sum(axis=1)
-        gain = cost_gain if lev >= 1 else cost_gain0
-        j = models.levels.cost(np.full(n_nodes, lev)) + cost_means + gain + bound + digit + resid
+        j = sum(leaf_cost_parts(data, models, lev).values())
         out[cand, lev] = j[cand]
+    return out
+
+
+def estimate_by_stream(data: NodeData, models: Models, leaves, levels) -> dict[str, float]:
+    """The model's estimate of each stream of a tessellation: the sum of the terms of its leaves (``tree`` is the number
+    of flags visited)."""
+    leaves = np.asarray(leaves, dtype=np.int64)
+    levels = np.asarray(levels, dtype=np.int64)
+    out = {k: 0.0 for k in ("levels", "means", "gains", "bounds", "symbols", "residual")}
+    for lev in np.unique(levels):
+        sel = leaves[levels == lev]
+        for k, v in leaf_cost_parts(data, models, int(lev)).items():
+            out[k] += float(v[sel].sum())
     return out
 
 
@@ -559,7 +590,8 @@ def stream_table_bytes(data: bytes) -> int:
 
 __all__ = [
     "CandidateTree", "DECISION", "LEAF", "SPLIT", "Models", "N_BOUND", "NodeData", "OptimizeResult", "Pruning",
-    "StreamModel", "bound_index", "bound_value", "decode_tree", "encode_tree", "ideal_bits", "leaf_costs",
+    "StreamModel", "bound_index", "bound_value", "decode_tree", "encode_tree", "estimate_by_stream", "ideal_bits",
+    "leaf_cost_parts", "leaf_costs",
     "leaves_from_choices", "mean_steps", "models_all", "models_leaves", "optimize", "prune", "stream_table_bytes",
     "tree_flags",
 ]

@@ -7,6 +7,9 @@
   `codecs` extra publishes wheels only from Python 3.11.
 
 ### Added
+- Bound-targeted tessellation with certified prefixes: the `tessellation` codec (quad and k-d candidate trees pruned bottom-up on coded bits, a
+  residual set-field network with patch-scale conditioning, per-patch per-prefix certified bounds) and the `tesela` certified codec on top of it;
+  `Description.truncate`, a default `Codec.decode_prefix`, certified prefix propagation and `residual_codes`.
 - `certified` mean-anchored base (`anchor`: `none`, `means` or `auto`, default `auto`): the description first carries
   the region means at step `2 beta eps` and the base codes the field minus that anchor, so the rate no longer pays for
   the base codec's frozen errors on near-constant backgrounds; `auto` keeps the smaller description, and descriptions

@@ -194,6 +194,23 @@ def test_a_tree_stream_that_ends_early_or_carries_extra_flags_raises():
         decode_tree(tree, b"\x80", 1)  # the root splits and its children need flags
 
 
+def test_the_flag_count_is_optional_and_the_stream_must_be_exact():
+    tree = CandidateTree.quad((64, 64), 64, 8)
+    split = np.random.default_rng(4).random(tree.n_nodes) < 0.5
+    leaves = leaves_from_choices(tree, split)
+    data, count = encode_tree(tree, leaves)
+    assert np.array_equal(decode_tree(tree, data), leaves)
+    with pytest.raises(DescriptionError):
+        decode_tree(tree, data + b"\x00")  # a byte after the last flag
+    with pytest.raises(DescriptionError, match="ends early"):
+        decode_tree(tree, data[: max(len(data) - 1, 0)])
+    bad = bytearray(data)
+    bad[-1] |= 0x01 if count % 8 else 0x00
+    if count % 8:
+        with pytest.raises(DescriptionError):
+            decode_tree(tree, bytes(bad))
+
+
 def test_a_field_smaller_than_p_min_is_one_leaf_without_flags():
     tree = CandidateTree.quad((5, 5), 64, 8)
     assert tree.n_nodes == 1 and tree.kind[0] == LEAF
