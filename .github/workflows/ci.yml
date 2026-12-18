@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check teselado tests
+      - name: Tests
+        run: pytest
+
+  core-deps:
+    # The core claims numpy and constriction only. This job installs WITHOUT extras and asserts that the declared
+    # runtime dependencies are exactly those two, and that the installed package encodes and decodes a field.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install core only
+        run: pip install .
+      - name: The core really is numpy and constriction, and works
+        run: |
+          cd /tmp   # import the INSTALLED package, never the source tree next to it
+          python - <<'PY'
+          import importlib.metadata as md
+
+          hard = sorted(d for d in (md.requires("teselado") or []) if "extra ==" not in d)
+          assert hard == ["constriction>=0.4", "numpy>=1.26"], f"unexpected core dependencies: {hard}"
+
+          import numpy as np
+          import teselado as t
+          from teselado.codecs import get
+          from teselado.domain import Domain
+
+          x = np.cumsum(np.random.default_rng(0).normal(size=(64, 64)), axis=0)
+          d = Domain.grid(x.shape)
+          c = get("lorenzo")
+          desc = c.encode(x, d, 1e-2)
+          y = c.decode(desc, d)
+          assert np.abs(y - x).max() <= 1e-2
+          print(f"OK: core-only install works, teselado {t.__version__}, {desc.bpv:.2f} bits per value")
+          PY
