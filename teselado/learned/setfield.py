@@ -31,7 +31,7 @@ from teselado.codecs.residual import (
 from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.learned.base import LearnedCodec, relative_l2
+from teselado.learned.base import DomainCache, LearnedCodec, relative_l2
 from teselado.learned.nets import deterministic_cpu, span_of
 from teselado.quantize import dequantize, dual_quantize
 from teselado.tree import KdTree
@@ -159,9 +159,10 @@ class SetFieldCodec(LearnedCodec):
     id = "set-field"
     KINDS = ("grid", "latlon", "mesh2d", "pointcloud")
     default_batch = 128
+    multi_domain = True
 
     def __init__(self, **params: Any) -> None:
-        self._tess: dict[tuple, Tessellation] = {}
+        self._tess = DomainCache()  # at most 64 tessellations, least recently used out
         super().__init__(**params)
 
     @classmethod
@@ -184,11 +185,7 @@ class SetFieldCodec(LearnedCodec):
 
     def _tessellation(self, domain: Domain) -> Tessellation:
         key = (domain.sha256(), self._params["patch"], self._params["leaf"])
-        if key not in self._tess:
-            if len(self._tess) >= 4:
-                self._tess.clear()
-            self._tess[key] = Tessellation(domain, self._params["patch"], self._params["leaf"])
-        return self._tess[key]
+        return self._tess.get(key, lambda: Tessellation(domain, self._params["patch"], self._params["leaf"]))
 
     # network passes -----------------------------------------------------------------------------------------------
     def _predict(self, tess: Tessellation, idx: np.ndarray, mhat: np.ndarray, module, domain: Domain) -> np.ndarray:
@@ -254,9 +251,13 @@ class SetFieldCodec(LearnedCodec):
 
     # training -----------------------------------------------------------------------------------------------------
     def _prepare(self, fields, domain, lo, hi):
-        return self._tessellation(domain)
+        if isinstance(domain, Domain):
+            return self._tessellation(domain)
+        return None  # one domain per field: their tessellations are built when drawn, in the bounded cache
 
     def _train_batch(self, tess, fields, domain, rng, batch, lo, hi):
+        if not isinstance(domain, Domain):
+            return self._train_batch_per_field(fields, domain, rng, batch, lo, hi)
         ks = rng.integers(len(fields), size=batch)
         ps = rng.integers(tess.n, size=batch)
         vals = np.empty((batch, tess.L))
@@ -270,6 +271,29 @@ class SetFieldCodec(LearnedCodec):
         dev = ((vals - mean[:, None]) * (2.0 / span_of(lo, hi)) * mask).astype(np.float32)
         return torch.from_numpy(tess.coords[ps]), torch.from_numpy(dev), torch.from_numpy(mask)
 
+    def _train_batch_per_field(self, fields, domains, rng, batch, lo, hi):
+        """(field, patch) pairs over all fields, each patch from its own field's domain; the rows are padded to the
+        largest leaf of the batch with the mask false."""
+        ks = rng.integers(len(fields), size=batch)
+        rows = []
+        for k in ks:
+            tess = self._tessellation(domains[int(k)])
+            p = int(rng.integers(tess.n))
+            m = int(tess.counts[p])
+            row = np.asarray(fields[int(k)], dtype=np.float64).reshape(-1)[tess.idx[p, :m]]
+            if not np.isfinite(row).all():
+                raise ValueError(f"training field {int(k)} has non-finite values")
+            rows.append((row, tess.coords[p, :m]))
+        length = max(r[0].size for r in rows)
+        vals = np.zeros((batch, length))
+        coords = np.zeros((batch, length, 2), dtype=np.float32)
+        mask = np.zeros((batch, length), dtype=bool)
+        for i, (row, c) in enumerate(rows):
+            vals[i, : row.size], coords[i, : row.size], mask[i, : row.size] = row, c, True
+        mean = (vals * mask).sum(axis=1) / mask.sum(axis=1)
+        dev = ((vals - mean[:, None]) * (2.0 / span_of(lo, hi)) * mask).astype(np.float32)
+        return torch.from_numpy(coords), torch.from_numpy(dev), torch.from_numpy(mask)
+
     def _train_loss(self, module, batch):
         coords, dev, mask = batch
         y, _ = module(coords, dev, mask)
@@ -277,10 +301,12 @@ class SetFieldCodec(LearnedCodec):
         return (((y - dev) ** 2) * m).sum() / m.sum()
 
     def _validate(self, module, tess, fields, domain, lo, hi, device):
-        errs = []
+        """Relative L2 over whole fields (each on its own domain), and the same for the patch means alone."""
+        errs, errs_mean = [], []
         half = span_of(lo, hi) / 2.0
         with torch.no_grad():
-            for a in fields:
+            for i, a in enumerate(fields):
+                tess = self._tessellation(domain if isinstance(domain, Domain) else domain[i])
                 flat = np.asarray(a, dtype=np.float64).reshape(-1)
                 means = tess.means(flat)
                 dev = tess.deviations(flat, means, lo, hi)
@@ -292,4 +318,7 @@ class SetFieldCodec(LearnedCodec):
                     m = tess.mask[sl]
                     pred[tess.idx[sl][m]] = (y.double().cpu().numpy() * half + means[sl, None])[m]
                 errs.append(relative_l2(pred, flat))
-        return {"rel_l2": float(np.mean(errs))}
+                by_mean = np.zeros(flat.size)
+                by_mean[tess.idx[tess.mask]] = np.broadcast_to(means[:, None], tess.idx.shape)[tess.mask]
+                errs_mean.append(relative_l2(by_mean, flat))
+        return {"rel_l2": float(np.mean(errs)), "rel_l2_mean": float(np.mean(errs_mean))}

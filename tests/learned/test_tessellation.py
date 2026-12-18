@@ -3,6 +3,7 @@ import functools
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import sys
 import textwrap
@@ -591,9 +592,22 @@ def test_not_applicable_domains():
             codec.fit([x], dom, steps=1)
 
 
+# the platform the byte pins below were recorded on; torch rounds differently elsewhere and the learned codecs are
+# not bit exact across platforms, so the pins are checked there only (TESELADO_TEST_PLATFORM_KEY overrides the key
+# read on this machine, a test helper to prove the guard skips)
+PIN_PLATFORM = ("win32", "AMD64", "2.16.0+cpu")
+
+
+def _platform_key() -> tuple:
+    forced = os.environ.get("TESELADO_TEST_PLATFORM_KEY")
+    return tuple(forced.split("|")) if forced else (sys.platform, platform.machine(), torch.__version__)
+
+
 def test_set_field_bytes_unchanged():
     """Descriptions of the set-field codec are byte-identical to those written before ``nets.py`` gained the shared
     set encoder and FiLM decoder (hashes recorded on the engine at the merge of the anchor unit, an untrained state)."""
+    if _platform_key() != PIN_PLATFORM:
+        pytest.skip(f"the byte pin was recorded on {PIN_PLATFORM}: it is platform-specific (rounding of torch)")
     golden = {
         "grid": "2dea20307da87989baffe04e62d4ebcd22eb21a0d71dd2520527e3919aeb1177",
         "mesh2d": "1bfe17964d6f218e0e30e89150acb0867a10db216b21c57e22092104c20d2080",
