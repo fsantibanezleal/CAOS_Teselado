@@ -21,3 +21,8 @@
   verify-and-escape, and the patch codecs `patch-pca`, `shape-gain-vq` (trainable, with a hashed shared state) and
   `legendre`, each holding the pointwise bound through an error-bounded residual; `NotApplicableError`; the libraries
   are the optional extra `codecs`.
+- Learned tokenizers (extra `learned`, registered by `import teselado.learned`): `vqvae`, `fsq`, `rfsq` (residual FSQ
+  with `decode_prefix` and measured prefix bounds), `ae-predictor` (autoencoder or block-local Lorenzo
+  prediction per 32 x 32 block) and `set-field` (set encoder, FSQ and a FiLM-conditioned sine decoder on grids, latitude-
+  longitude grids, meshes and point clouds), each with an error-bounded residual, a hashed trainable state, `fit`
+  with checkpoints (`save_checkpoint`, `load_checkpoint`) and a deterministic CPU decode path.

@@ -22,8 +22,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+      - name: Install the CPU build of torch (the learned tests run in under 120 s on CPU; no GPU in CI)
+        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install
-        run: pip install -e ".[dev,codecs]"
+        run: pip install -e ".[dev,codecs,learned]"
       - name: Lint
         run: ruff check teselado tests
       - name: Tests

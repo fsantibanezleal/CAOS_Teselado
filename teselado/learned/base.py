@@ -1,0 +1,169 @@
+"""The shared base of the learned codecs: state held as a torch module, saved in the canonical state format of the
+patch codecs (so ``state_sha256`` is the hash written in every header), applicability and the training hooks."""
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+from typing import Any, ClassVar
+
+import numpy as np
+import torch
+
+from teselado.codecs.base import Codec
+from teselado.codecs.errors import NotApplicableError
+from teselado.codecs.residual import _MAGIC, TrainableMixin
+from teselado.domain import Domain
+
+
+def _dtype_name(t: torch.Tensor) -> str:
+    return str(t.dtype).removeprefix("torch.")
+
+
+def parse_state(blob: bytes) -> tuple[str, dict[str, Any], dict[str, np.ndarray]]:
+    """(codec id, meta, arrays) of a canonical state file; raises ValueError for anything else."""
+    try:
+        if not blob.startswith(_MAGIC):
+            raise ValueError("not a teselado codec state file")
+        pos = len(_MAGIC)
+        (hlen,) = struct.unpack_from("<I", blob, pos)
+        pos += 4
+        head = json.loads(blob[pos : pos + hlen].decode())
+        pos += hlen
+        arrays: dict[str, np.ndarray] = {}
+        for ent in head["arrays"]:
+            shape = tuple(int(n) for n in ent["shape"])
+            n = int(np.prod(shape)) * 8
+            arrays[ent["name"]] = np.frombuffer(blob[pos : pos + n], dtype="<f8").astype(np.float64).reshape(shape)
+            pos += n
+        if pos != len(blob):
+            raise ValueError("state file has trailing bytes")
+        return head["codec"], head["meta"], arrays
+    except (ValueError, KeyError, struct.error, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot read the state file: {exc}") from exc
+
+
+class LearnedCodec(TrainableMixin, Codec):
+    """A codec whose prediction comes from a network trained with :func:`teselado.learned.fit`.
+
+    The state is the network's ``state_dict`` plus the case's training range (lo, hi), stored as float64 arrays of the
+    exact float32 values, so that save and load are bit-exact and the hash covers architecture, range and weights.
+    Rate counts only the payload streams: the weights are the shared decoder state (the matrix reports them as
+    ``model_bytes``). ``bit_exact_decode`` is False: the decoder agrees with the encoder on the same machine and library
+    versions, another machine may differ by rounding.
+    """
+
+    bit_exact_decode = False
+    KINDS: ClassVar[tuple[str, ...]] = ("grid", "latlon")
+    default_batch: ClassVar[int] = 16
+
+    def __init__(self, **params: Any) -> None:
+        self._module: torch.nn.Module | None = None
+        self._lo = 0.0
+        self._hi = 1.0
+        self.training_record: dict[str, Any] | None = None
+        super().__init__(**params)
+
+    # parameters ---------------------------------------------------------------------------------------------------
+    def arch_params(self) -> dict[str, Any]:
+        """The architecture parameters (everything in ``params`` but the state hash)."""
+        return {k: v for k, v in self._params.items() if k != "state_sha256"}
+
+    def _build_module(self) -> torch.nn.Module:
+        raise NotImplementedError
+
+    # applicability ------------------------------------------------------------------------------------------------
+    def _check_domain(self, domain: Domain) -> int:
+        if domain.kind not in self.KINDS:
+            raise NotApplicableError(
+                f"{self.id} codes patches of a regular 2D array: it does not apply to a {domain.kind} "
+                "(no patches on a mesh or a point cloud)"
+            )
+        if domain.shape is not None and len(domain.shape) != 2:
+            raise NotApplicableError(
+                f"{self.id} is a 2D tokenizer: it does not apply to a {len(domain.shape)}D grid (no learned "
+                "tokenizers in 1D or 3D)"
+            )
+        if domain.shape is None and domain.coords.shape[1] != 2:
+            raise NotApplicableError(f"{self.id} needs 2D coordinates, the {domain.kind} has {domain.coords.shape[1]}")
+        return 2
+
+    # state --------------------------------------------------------------------------------------------------------
+    def _install(self, module: torch.nn.Module, lo: float, hi: float) -> None:
+        module = module.to("cpu").eval()
+        sd = module.state_dict()
+        arrays = {k: v.detach().cpu().numpy().astype(np.float64) for k, v in sd.items()}
+        meta = {
+            "ndim": 2, "arch": self.arch_params(), "lo": float(lo), "hi": float(hi),
+            "dtypes": {k: _dtype_name(v) for k, v in sd.items()},
+        }
+        self._set_state(meta, arrays)
+        self._module, self._lo, self._hi = module, float(lo), float(hi)
+
+    def init_untrained(self, lo: float = -1.0, hi: float = 1.0, seed: int = 0):
+        """Install a freshly initialised network as the state: the bound still holds (the residual carries
+        everything), the rate is that of an untrained predictor. Returns self."""
+        if not float(hi) > float(lo):
+            raise ValueError(f"hi must exceed lo, got lo={lo}, hi={hi}")
+        torch.manual_seed(int(seed))
+        self._install(self._build_module(), lo, hi)
+        self.training_record = None
+        return self
+
+    def load_state(self, path) -> None:
+        blob = Path(path).read_bytes()
+        who, meta, arrays = parse_state(blob)
+        if who != self.id:
+            raise ValueError(f"the state file belongs to codec {who!r}, not {self.id!r}")
+        mine, theirs = self.arch_params(), meta.get("arch", {})
+        for k in sorted(set(mine) | set(theirs)):
+            if json.dumps(mine.get(k)) != json.dumps(theirs.get(k)):
+                raise ValueError(f"the state was fitted with {k}={theirs.get(k)!r}, this codec has {k}={mine.get(k)!r}")
+        module = self._build_module()
+        try:
+            module.load_state_dict(
+                {k: torch.from_numpy(a.copy()).to(getattr(torch, meta["dtypes"][k])) for k, a in arrays.items()}
+            )
+        except (RuntimeError, KeyError) as exc:
+            raise ValueError(f"the state file does not fit the {self.id} network: {exc}") from exc
+        self._install(module, meta["lo"], meta["hi"])
+        self.training_record = None
+        if self._blob != blob:
+            raise ValueError("the state file is not in canonical form")
+
+    @property
+    def lo_hi(self) -> tuple[float, float]:
+        return self._lo, self._hi
+
+    def _need_module(self, domain: Domain, params: dict[str, Any] | None = None) -> torch.nn.Module:
+        self._need_state(domain, params)
+        assert self._module is not None
+        return self._module
+
+    # training -----------------------------------------------------------------------------------------------------
+    def fit(self, samples, domain: Domain, **kwargs):
+        """Train on fields of ``domain`` (see :func:`teselado.learned.train.fit`); returns the training record."""
+        from teselado.learned.train import fit
+
+        return fit(self, samples, domain, **kwargs)
+
+    def _prepare(self, fields: list[np.ndarray], domain: Domain, lo: float, hi: float) -> Any:
+        """Per-training-run context for sampling and validation (for example the tessellation)."""
+        return None
+
+    def _train_batch(self, ctx: Any, fields: list[np.ndarray], domain: Domain, rng, batch: int, lo: float, hi: float):
+        raise NotImplementedError
+
+    def _train_loss(self, module: torch.nn.Module, batch) -> torch.Tensor:
+        raise NotImplementedError
+
+    def _validate(self, module: torch.nn.Module, ctx: Any, fields, domain: Domain, lo: float, hi: float, device):
+        """Metrics on whole validation fields; must include ``rel_l2``."""
+        raise NotImplementedError
+
+
+def relative_l2(pred: np.ndarray, x: np.ndarray) -> float:
+    """||pred - x|| over ||x - mean(x)|| in field units (1 in the denominator for a constant field)."""
+    a = np.asarray(x, dtype=np.float64).reshape(-1)
+    den = float(np.linalg.norm(a - a.mean()))
+    return float(np.linalg.norm(np.asarray(pred, dtype=np.float64).reshape(-1) - a)) / (den if den > 0 else 1.0)
