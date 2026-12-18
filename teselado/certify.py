@@ -1085,11 +1085,20 @@ def recovery_inputs(description: Description, domain: Domain, *, labels=None, co
     Returns ``v0`` (float64, after refinement), ``box`` (float64 per value), ``weights`` (float64), ``labels`` (int32),
     ``targets`` (float64, R x K), ``expected_v`` (float64), ``expected_lambda`` (float64, R x K) and ``iterations``
     (int), plus ``eps_q``, ``delta``, ``tau`` and, for K = 3, ``coords`` (the points the functionals use).
+
+    Descriptions of ``certified`` and of its subclasses (``tesela``) qualify. A description whose base carries trained
+    state needs ``codec``, the instance holding that state (the default builds one from the header, stateless).
     """
     h = description.header
-    if h["codec"]["id"] != CertifiedCodec.id:
-        raise DescriptionError(f"recovery inputs exist for 'certified' descriptions, not {h['codec']['id']!r}")
-    codec = CertifiedCodec(**h["codec"]["params"])
+    if codec is None:
+        cls = _codec_class(h["codec"]["id"])
+        if cls is None or not issubclass(cls, CertifiedCodec):
+            raise DescriptionError(
+                f"recovery inputs exist for 'certified' and 'tesela' descriptions, not {h['codec']['id']!r}"
+            )
+        codec = cls(**h["codec"]["params"])
+    elif not isinstance(codec, CertifiedCodec) or h["codec"]["id"] != codec.id:
+        raise DescriptionError(f"recovery inputs of a {h['codec']['id']!r} description need a codec of that id")
     st = codec._reconstruct(description, domain, labels, None)
     plan = st["plan"]
     out = {
