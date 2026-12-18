@@ -6,3 +6,8 @@
 - Package scaffold, domains (grid, latlon, mesh2d, point cloud), region trees, the error-bounded quantizer,
   static-model entropy coding, the description container (contract description 1.0.0), metrics, the codec
   registry and the Lorenzo codec with dual quantization and verify-and-escape.
+- Certified conservative recovery: the `certified` codec wraps any registered error-bounded base codec and holds the
+  pointwise bound and every region integral on every decoder platform (box-constrained projection onto the quantized
+  integrals, local refinement, in-process verification), with `project`, `feasible`, `regions_for` and
+  `recovery_inputs`; the `lsq-projection` and `tightened-bound` constraint baselines; `bit_exact_decode` on the
+  Lorenzo codec.
