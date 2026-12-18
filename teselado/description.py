@@ -7,6 +7,7 @@ separators ``,`` and ``:``, UTF-8) and the streams concatenated in header order.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import struct
@@ -282,6 +283,22 @@ class Description:
             if "crc32" in s and zlib.crc32(chunk) != s["crc32"]:
                 raise DescriptionError(f"stream {name!r} fails its crc32 check: the container is corrupted")
         return cls(header, streams)
+
+    def truncate(self, n_streams: int) -> "Description":
+        """A description holding the first ``n_streams`` streams (a copy; this one is unchanged).
+
+        ``payload_bits`` is recomputed and only the prefixes whose stream count is at most ``n_streams`` are kept. The
+        result round-trips through ``to_bytes`` and ``from_bytes``; a codec's full ``decode`` of it raises
+        DescriptionError for the first missing stream, while ``decode_prefix`` reads what is there.
+        """
+        n = int(n_streams)
+        if isinstance(n_streams, bool) or not 1 <= n <= len(self.streams):
+            raise DescriptionError(f"cannot truncate to {n_streams} streams: the description holds {len(self.streams)}")
+        header = copy.deepcopy(self.header)
+        header["streams"] = header["streams"][:n]
+        header["payload_bits"] = 8 * sum(e["bytes"] for e in header["streams"])
+        header["prefixes"] = [p for p in header["prefixes"] if p["streams"] <= n]
+        return Description(header, list(self.streams[:n]))
 
     # accessors --------------------------------------------------------------------------------------------------
     def stream(self, name: str) -> bytes:

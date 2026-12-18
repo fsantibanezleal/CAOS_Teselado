@@ -155,3 +155,91 @@ class GridAutoencoder(nn.Module):
 
     def decode_indices(self, idx, nq: int):
         return self.dec(self.quant.from_indices(idx, nq))
+
+
+# set networks ------------------------------------------------------------------------------------------------------
+N_FREQ = 16
+SIGMA = 3.0
+OMEGA0 = 30.0
+
+
+def fourier_features(c: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """[sin(2 pi c B^T), cos(2 pi c B^T)] for coordinates c (..., 2) and frequencies B (n_freq, 2)."""
+    a = 2.0 * math.pi * (c @ b.t())
+    return torch.cat([torch.sin(a), torch.cos(a)], dim=-1)
+
+
+def _gaussian(n: int, seed: int | None) -> torch.Tensor:
+    if seed is None:
+        return torch.randn(n, 2) * SIGMA
+    g = torch.Generator().manual_seed(int(seed))
+    return torch.randn(n, 2, generator=g) * SIGMA
+
+
+class SetEncoder(nn.Module):
+    """The set encoder of the set-field tokenizer: Fourier features of the coordinates concatenated with the value, a
+    3-layer MLP, masked mean pooling and a layer norm, then a linear head to ``out_dim``.
+
+    ``scale_dim`` extra inputs (the patch scale of the tessellation codec) are concatenated to the pooled vector before
+    the head; at ``scale_dim = 0`` the module is the set-field encoder. ``seed`` fixes the Gaussian frequencies
+    (``None`` draws them from the global generator, as the set-field network does).
+    """
+
+    def __init__(self, width: int = 128, out_dim: int = 6, scale_dim: int = 0, seed: int | None = None) -> None:
+        super().__init__()
+        self.register_buffer("b_enc", _gaussian(N_FREQ, seed))
+        self.mlp = nn.Sequential(
+            nn.Linear(2 * N_FREQ + 1, width), nn.SiLU(), nn.Linear(width, width), nn.SiLU(),
+            nn.Linear(width, width), nn.SiLU(),
+        )
+        self.norm = nn.LayerNorm(width)  # keeps z spread over the quantizer range from the first step
+        self.head = nn.Linear(width + scale_dim, out_dim)
+
+    def forward(self, coords, vals, mask, scale=None):
+        """z (B, out_dim) from coords (B, L, 2), values (B, L), mask (B, L) bool and scale (B, scale_dim)."""
+        h = self.mlp(torch.cat([fourier_features(coords, self.b_enc), vals[..., None]], dim=-1))
+        m = mask[..., None].to(h.dtype)
+        pooled = self.norm((h * m).sum(1) / m.sum(1).clamp_min(1.0))
+        if scale is not None:
+            pooled = torch.cat([pooled, scale.to(pooled.dtype)], dim=-1)
+        return self.head(pooled)
+
+
+class FilmSiren(nn.Module):
+    """The decoder of the set-field tokenizer: a 3-layer SIREN (omega_0 = 30, SIREN initialisation) on the Fourier
+    features of the coordinate, each layer modulated by a linear map of the conditioning vector (FiLM).
+
+    ``cond_dim`` is the width of the conditioning vector (6 in the set-field tokenizer; 6 plus the patch scale in the
+    tessellation codec).
+    """
+
+    def __init__(self, siren_width: int = 64, cond_dim: int = 6, seed: int | None = None) -> None:
+        super().__init__()
+        self.register_buffer("b_dec", _gaussian(N_FREQ, seed))
+        self.layers = nn.ModuleList(
+            [nn.Linear(2 * N_FREQ, siren_width), nn.Linear(siren_width, siren_width),
+             nn.Linear(siren_width, siren_width)]
+        )
+        self.films = nn.ModuleList([nn.Linear(cond_dim, 2 * siren_width) for _ in range(3)])
+        self.out = nn.Linear(siren_width, 1)
+        self._siren_init()
+
+    def _siren_init(self) -> None:
+        with torch.no_grad():
+            for i, lin in enumerate(self.layers):
+                n = lin.in_features
+                bound = 1.0 / n if i == 0 else math.sqrt(6.0 / n) / OMEGA0
+                lin.weight.uniform_(-bound, bound)
+            n = self.out.in_features
+            self.out.weight.uniform_(-math.sqrt(6.0 / n) / OMEGA0, math.sqrt(6.0 / n) / OMEGA0)
+            for film in self.films:
+                film.weight.normal_(0.0, 0.02)
+                film.bias.zero_()
+
+    def forward(self, cond, coords):
+        """The decoded value (B, L) at coords (B, L, 2) under the conditioning cond (B, cond_dim)."""
+        h = fourier_features(coords, self.b_dec)
+        for lin, film in zip(self.layers, self.films):
+            gamma, beta = film(cond).chunk(2, dim=-1)
+            h = torch.sin(OMEGA0 * (lin(h) * (1.0 + gamma[:, None, :]) + beta[:, None, :]))
+        return self.out(h)[..., 0]
