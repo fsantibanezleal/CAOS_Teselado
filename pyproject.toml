@@ -7,7 +7,7 @@ name = "teselado"
 version = "0.1.0"
 description = "Error-bounded discrete descriptions of physical fields: tessellations, symbols per patch and certified recovery with conservation."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Felipe Santibanez-Leal" }]
 keywords = [
@@ -19,7 +19,6 @@ classifiers = [
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
