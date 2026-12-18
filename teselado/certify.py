@@ -20,6 +20,10 @@ With ``functionals=3`` the constraints are the integral and the two first moment
 (``phi = (1, x - xbar_k, y - ybar_k)`` on the first two coordinates of ``domain.points()``); the moment functionals use
 the tolerance ``tau' L_k`` with ``L_k = sqrt(sum_i w_i ((x_i - xbar)**2 + (y_i - ybar)**2) / W_k)`` the weighted
 radius of region k (1 when the region is a single point), and are quantized with step ``2 tau' L_k``.
+
+With ``anchor="means"`` the description first carries the region means quantized with step ``2 b``; the base codec
+then codes the field minus that piecewise-constant anchor, so the description no longer pays for the base codec's
+frozen errors on a near-constant background. ``anchor="auto"`` keeps whichever of ``"none"`` and ``"means"`` is smaller.
 """
 from __future__ import annotations
 
@@ -375,6 +379,43 @@ def _unpack_targets(data: bytes, n_regions: int, k_func: int, pred: np.ndarray, 
     return sym + pred if mode == "base" else np.cumsum(sym, axis=0, dtype=np.int64)
 
 
+class _AnchorRefused(ValueError):
+    """The mean anchor cannot be built for this input (``anchor="auto"`` then skips it)."""
+
+
+def _anchor_shape(domain: Domain, kind: str, block: int) -> tuple[int, ...] | None:
+    """The block-grid shape (1D to 3D) when the regions are the C-order blocks of a grid, else None."""
+    if kind == "blocks" and domain.kind in ("grid", "latlon") and 1 <= len(domain.shape) <= 3:
+        return tuple(-(-int(s) // int(block)) for s in domain.shape)
+    return None
+
+
+def _anchor_symbols(a: np.ndarray, nb: tuple[int, ...] | None) -> np.ndarray:
+    """Anchor codes minus their prediction: the Lorenzo predictor of the block grid with zeros outside it (the
+    difference along every axis), or the difference along the region order."""
+    if nb is None:
+        return np.diff(a, prepend=0)
+    g = a.reshape(nb)
+    for axis in range(g.ndim):
+        g = np.diff(g, axis=axis, prepend=0)
+    return g.reshape(-1)
+
+
+def _anchor_codes(sym: np.ndarray, nb: tuple[int, ...] | None) -> np.ndarray:
+    """Inverse of :func:`_anchor_symbols`."""
+    if nb is None:
+        return np.cumsum(sym, dtype=np.int64)
+    g = sym.reshape(nb)
+    for axis in range(g.ndim):
+        g = np.cumsum(g, axis=axis, dtype=np.int64)
+    return g.reshape(-1)
+
+
+def _anchor_field(a: np.ndarray, labels: np.ndarray, step: float) -> np.ndarray:
+    """The piecewise-constant anchor ``m_i = a_{label(i)} * step`` in float64."""
+    return a[labels].astype(np.float64) * step
+
+
 def _weights_kind(domain: Domain) -> str:
     return _WEIGHTS_KIND[domain.kind]
 
@@ -441,7 +482,10 @@ class _Wrapper(Codec):
 
     @staticmethod
     def _split_base(description: Description, domain: Domain, params, eps_base: float):
-        """Rebuild the base codec's description from the ``base.*`` streams of ours."""
+        """Rebuild the base codec's description from the ``base.*`` streams of ours.
+
+        Under ``anchor="means"`` the base coded the anchored residual: its header dtype and value range are the
+        ``anchor_base`` record of the codec params, not the outer header's."""
         h = description.header
         data = dict(description.streams)
         specs = [
@@ -451,13 +495,17 @@ class _Wrapper(Codec):
         ]
         if not specs:
             raise DescriptionError("the description holds no base streams")
+        ab = params.get("anchor_base") if params.get("anchor") == "means" else None
+        if params.get("anchor") == "means" and ab is None:
+            raise DescriptionError("the description does not record the anchor's base header (anchor_base)")
+        value = ab if ab is not None else h["value"]
         header = make_header(
             codec_id=params["base"],
             params=params["base_params"],
             domain=domain,
-            dtype=h["value"]["dtype"],
-            value_min=h["value"]["min"],
-            value_max=h["value"]["max"],
+            dtype=value["dtype"],
+            value_min=value["min"],
+            value_max=value["max"],
             eps=eps_base,
             streams=specs,
         )
@@ -499,6 +547,7 @@ class _Conserving(_Wrapper):
 
     _boxed = False
     _refines = False
+    _anchors = False  # True where the codec carries the ``anchor`` parameter
 
     @classmethod
     def _validate_own(cls, params):
@@ -549,30 +598,55 @@ class _Conserving(_Wrapper):
                 raise ValueError("regions 'given' needs labels")
             params["labels_sha256"] = _labels_sha256(labels)
         betas = AUTO_BETAS if params.get("beta") == "auto" else [params.get("beta")]
+        auto_anchor = params.get("anchor") == "auto"
+        anchors = ("none", "means") if auto_anchor else [params.get("anchor")]
         best = None
-        for beta in betas:  # "auto": the encoder keeps the box share with the fewest payload bits
-            trial = dict(params)
-            if beta is not None:
-                trial["beta"] = beta
-            desc = self._encode_one(x, domain, eps, tau, trial, vmin, vmax, eps_rel, value_range, labels, kind)
-            if best is None or desc.payload_bits < best.payload_bits:
-                best = desc
+        for beta in betas:  # "auto": the encoder keeps the trial with the fewest payload bits; a tie keeps the first
+            for anchor in anchors:
+                trial = dict(params)
+                if beta is not None:
+                    trial["beta"] = beta
+                if anchor is not None:
+                    trial["anchor"] = anchor
+                try:
+                    desc = self._encode_one(
+                        x, domain, eps, tau, trial, vmin, vmax, eps_rel, value_range, labels, kind
+                    )
+                except _AnchorRefused:
+                    if not auto_anchor:
+                        raise
+                    continue
+                if best is None or desc.payload_bits < best.payload_bits:
+                    best = desc
         return best
 
     def _encode_one(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
         plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
         xf = x.reshape(-1).astype(np.float64)
         base = get(params["base"], **params["base_params"])
-        base_desc = base.encode(x, domain, plan.eps_q)
-        v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
-        esc, _ = EscapeCoder.decode(base_desc.stream("escapes"), x.dtype)
+        anchor_specs: list[StreamSpec] = []
+        edtype = x.dtype
+        if params.get("anchor") == "means":
+            m, anchor_specs = self._anchor(plan, params, xf, domain)
+            try:
+                base_desc = base.encode((xf - m).reshape(x.shape), domain, plan.eps_q)
+            except ValueError as exc:
+                raise _AnchorRefused(f"the base codec {params['base']!r} refuses float64 input: {exc}") from exc
+            hv = base_desc.header["value"]
+            params["anchor_base"] = {"dtype": hv["dtype"], "min": hv["min"], "max": hv["max"]}
+            edtype = np.dtype(hv["dtype"])
+            v0b = m + base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+        else:
+            base_desc = base.encode(x, domain, plan.eps_q)
+            v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+        esc, _ = EscapeCoder.decode(base_desc.stream("escapes"), edtype)
         box = np.full(xf.size, plan.b, dtype=np.float64)
         box[esc] = 0.0
         q = _check_codes(plan.moments(xf), plan.steps)
         mhat = q * plan.steps
         mode = params["target_prediction"]
         pred = _check_codes(plan.moments(v0b), plan.steps) if mode == "base" else None
-        specs = self._join_base(base_desc) + [_pack_targets(q, pred, mode)]
+        specs = anchor_specs + self._join_base(base_desc) + [_pack_targets(q, pred, mode)]
         if self._refines:
             v0, box, refine_specs, n_exact = self._refine(plan, xf, v0b, box, mhat)
             specs += refine_specs
@@ -594,6 +668,19 @@ class _Conserving(_Wrapper):
 
     def _refine(self, plan, xf, v0b, box, mhat):
         raise NotImplementedError
+
+    @staticmethod
+    def _anchor(plan, params, xf, domain):
+        """(anchor field, [anchor stream]) of the encoder: the region means at step ``2 b``, coded with prediction."""
+        step = 2.0 * plan.b
+        mu = np.bincount(plan.labels, weights=plan.w * xf, minlength=plan.n_regions) / plan.wk
+        scaled = np.abs(mu / step)
+        if scaled.size and not float(scaled.max()) <= 2.0**52:
+            raise _AnchorRefused("the region means are too large for the anchor step to be coded in float64")
+        a = np.rint(mu / step).astype(np.int64)
+        nb = _anchor_shape(domain, plan.kind, params["block"])
+        spec = StreamSpec("anchor", "side", "ans-static", int(a.size), encode_ints(_anchor_symbols(a, nb)))
+        return _anchor_field(a, plan.labels, step), [spec]
 
     def _verify(self, desc, domain, x, plan, labels):
         y = self.decode(desc, domain, labels=labels).reshape(-1).astype(np.float64)
@@ -624,7 +711,10 @@ class _Conserving(_Wrapper):
     def _reconstruct(self, description: Description, domain: Domain, labels, perturb):
         h = self._check_header(description, domain)
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            raw = dict(h["codec"]["params"])
+            if self._anchors:
+                raw.setdefault("anchor", "none")  # descriptions written before the anchor existed
+            params = type(self)._validate_params(raw)
         except ValueError as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
@@ -635,6 +725,8 @@ class _Conserving(_Wrapper):
                 raise DescriptionError("the description does not record the decoder tolerance delta")
             if params.get("beta") == "auto":
                 raise DescriptionError("the description does not record the box share beta the encoder chose")
+            if params.get("anchor") == "auto":
+                raise DescriptionError("the description does not record the anchor the encoder chose")
             dtype = np.dtype(h["value"]["dtype"])
             eps = float(h["bound"]["eps"])
             tau = float(h["conservation"]["tau"])
@@ -646,9 +738,17 @@ class _Conserving(_Wrapper):
             base = get(params["base"], **params["base_params"])
             base_desc = self._split_base(description, domain, params, plan.eps_q)
             v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+            edtype = dtype
+            if params.get("anchor") == "means":
+                if "anchor" not in data:
+                    raise DescriptionError("the anchor stream is missing")
+                nb = _anchor_shape(domain, plan.kind, params["block"])
+                a = _anchor_codes(decode_ints(data["anchor"], plan.n_regions), nb)
+                v0b = _anchor_field(a, plan.labels, 2.0 * plan.b) + v0b
+                edtype = np.dtype(params["anchor_base"]["dtype"])
             if "base.escapes" not in data:
                 raise DescriptionError("the base.escapes stream is missing")
-            esc, _ = EscapeCoder.decode(data["base.escapes"], dtype)
+            esc, _ = EscapeCoder.decode(data["base.escapes"], edtype)
             if esc.size and esc.max() >= v0b.size:
                 raise DescriptionError("an escape index lies outside the domain")
             box = np.full(v0b.size, plan.b, dtype=np.float64)
@@ -686,33 +786,56 @@ class _Conserving(_Wrapper):
 class CertifiedCodec(_Conserving):
     """``certified``: any base codec, plus a decoder-platform-independent pointwise bound and region integrals.
 
-    Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``beta`` (default 0.05) the share of eps left to
-    the projection; ``regions`` (``blocks``, ``leaves`` or ``given``) and ``block`` (16); ``functionals`` (1 or 3);
-    ``target_prediction`` (``base`` when the base codec class has ``bit_exact_decode = True``, else ``neighbors``);
+    Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``beta`` (default ``"auto"``: the encoder tries
+    0.02, 0.035, 0.05 and 0.08 and keeps the smallest description; a number fixes it) the share of eps left to the
+    projection; ``anchor`` (default ``"auto"``): ``"none"`` codes the field with the base codec, ``"means"`` first
+    transmits the region means quantized at step ``2 beta eps`` and has the base code the field minus that
+    piecewise-constant anchor (in float64; the codec params then record ``anchor_base``, the base header's dtype and
+    value range), ``"auto"`` tries both for every beta and keeps the fewest payload bits, a tie keeping ``"none"``;
+    the decoder refuses ``"auto"`` and reads a description without ``anchor`` as ``"none"``; ``regions`` (``blocks``,
+    ``leaves`` or ``given``) and ``block`` (16); ``functionals`` (1 or 3); ``target_prediction`` (``base`` when the
+    base codec class has ``bit_exact_decode = True``, else ``neighbors``);
     ``delta`` the decoder tolerance (default ``min(1e-6 * value_range, 1e-3 * eps)``).
     ``encode(values, domain, eps, *, tau, delta=None, eps_rel=None, value_range=None, labels=None)`` needs ``tau``;
     ``decode(description, domain, *, labels=None)`` needs the labels for ``given`` regions.
 
-    The description's streams are ``base.<name>`` (every stream of the base description), ``targets`` (the quantized
-    functionals, coded against the base reconstruction or as differences along the regions), ``refine`` (one level per
-    region, 0..3 refinement and 4 for a region stored exactly) and ``refine.residual`` (the refined residual codes
-    followed by the exact values).
+    The description's streams, in order, are ``anchor`` (only with ``anchor="means"``: the anchor codes minus the
+    Lorenzo prediction over the block grid, or minus the previous region when the regions are not grid blocks),
+    ``base.<name>`` (every stream of the base description), ``targets`` (the quantized functionals, coded against the
+    base reconstruction or as differences along the regions), ``refine`` (one level per region, 0..3 refinement and 4
+    for a region stored exactly), ``refine.positions`` (the gaps between the refined values of a region) and
+    ``refine.residual`` (the refined residual codes followed by the exact values).
     """
 
     id = "certified"
     _boxed = True
     _refines = True
+    _anchors = True
 
     @classmethod
     def _validate_conserving(cls, params):
         beta = _take(params, "beta", "auto")
         exact = _take(params, "exact_regions", None)
+        anchor = _take(params, "anchor", "auto")
+        anchor_base = _take(params, "anchor_base", None)
+        if anchor not in ("none", "means", "auto"):
+            raise ValueError(f"anchor must be 'none', 'means' or 'auto', got {anchor!r}")
         if beta == "auto":
             out = {"beta": "auto"}
         else:
             out = {"beta": _num(beta, "beta", lo=0.0, hi=1.0, strict_lo=True, strict_hi=True)}
         if exact is not None:
             out["exact_regions"] = _int(exact, "exact_regions", 0)
+        out["anchor"] = anchor
+        if anchor_base is not None:
+            ok = isinstance(anchor_base, dict) and set(anchor_base) == {"dtype", "min", "max"}
+            if not ok or not isinstance(anchor_base["dtype"], str):
+                raise ValueError("anchor_base must be {'dtype', 'min', 'max'}")
+            out["anchor_base"] = {
+                "dtype": anchor_base["dtype"],
+                "min": _num(anchor_base["min"], "anchor_base min"),
+                "max": _num(anchor_base["max"], "anchor_base max"),
+            }
         return out
 
     # encoder side: refinement -----------------------------------------------------------------------------------
