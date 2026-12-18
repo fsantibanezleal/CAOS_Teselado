@@ -7,6 +7,9 @@
   `codecs` extra publishes wheels only from Python 3.11.
 
 ### Added
+- Decoder platforms of the certified recovery: `CertifiedCodec.decode(..., backend="torch", device="cpu"|"cuda")` computes the projection in float64 with
+  `teselado.learned.project.project_torch` (K = 1 exact, K = 3 semismooth Newton), beside the numpy reference; the core stays torch-free and
+  a missing extra or device is an error.
 - Training for the product's train stage: the record of `fit` gains `curve` (validation relative L2 at every evaluation), `train_seconds`,
   `eval_seconds` and, for `set-field` and `tessellation`, `val_rel_l2_mean` (the patch-mean reference); `fit` takes one domain per field
   (`domain` as a sequence, `val_domains`) for those two codecs, with per-domain structures in a 64-entry least-recently-used cache.

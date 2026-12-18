@@ -790,7 +790,7 @@ class _Conserving(_Wrapper):
             raise DescriptionError(f"cannot decode the streams: {exc}") from exc
         return h, params, plan, dtype
 
-    def _reconstruct(self, description: Description, domain: Domain, labels, perturb):
+    def _reconstruct(self, description: Description, domain: Domain, labels, perturb, platform=None):
         h, params, plan, dtype = self._prepare(description, domain, labels)
         try:
             data = dict(description.streams)
@@ -822,7 +822,10 @@ class _Conserving(_Wrapper):
             if self._refines:
                 v0, box = self._apply_refinement(plan, data, {e["name"]: e["count"] for e in h["streams"]}, v0b, box)
             v0_in = v0 if perturb is None else np.asarray(perturb("v0", v0.copy()), dtype=np.float64)
-            v, lam, iters = self._solve(plan, v0_in, box, mhat, perturb)
+            if platform is None:
+                v, lam, iters = self._solve(plan, v0_in, box, mhat, perturb)
+            else:
+                v, lam, iters = self._solve(plan, v0_in, box, mhat, perturb, platform)
         except DescriptionError:
             raise
         except ValueError as exc:
@@ -1041,8 +1044,39 @@ class CertifiedCodec(_Conserving):
         box[ex_idx] = 0.0
         return v0, box
 
-    def _solve(self, plan, v0, box, mhat, perturb):
+    def _solve(self, plan, v0, box, mhat, perturb, platform=None):
+        if platform is not None:
+            return platform(v0, plan.w, plan.labels, plan.n_regions, mhat, box, plan.k_func, plan.coords)
         return project(v0, plan.w, plan.labels, plan.n_regions, mhat, box, plan.k_func, plan.coords, perturb)
+
+    def decode(
+        self, description: Description, domain: Domain, *, labels=None, backend: str = "numpy", device: str = "cpu",
+        _perturb=None,
+    ) -> np.ndarray:
+        """Decode; ``backend="torch"`` computes the projection with torch in float64 on ``device`` (``"cpu"`` or
+        ``"cuda"``) instead of numpy. The base decode, the refinement and the targets stay on the CPU, so the
+        platforms differ only in the projection of the same ``v0``: the pointwise bound holds on every platform, and
+        the region integrals hold within the solver tolerance of the multiplier. A missing torch extra or device is an
+        error (``pip install "teselado[learned]"``), never a fall back to numpy."""
+        platform = None
+        if backend == "torch":
+            if _perturb is not None:
+                raise ValueError("the decoder perturbation hook is a numpy-backend test hook")
+            try:
+                from teselado.learned.project import check_device, project_torch
+            except ImportError as exc:
+                raise ValueError(
+                    'backend "torch" needs the learned extra (torch): pip install "teselado[learned]"'
+                ) from exc
+            dev = check_device(device)
+
+            def platform(*a):
+                return project_torch(*a, device=dev)
+        elif backend != "numpy":
+            raise ValueError(f"unknown decode backend {backend!r}: use 'numpy' or 'torch'")
+        st = self._reconstruct(description, domain, labels, _perturb, platform)
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return st["v"].astype(st["plan"].dtype).reshape(want)
 
     # prefixes -------------------------------------------------------------------------------------------------
     def _prefix_context(self, description: Description, domain: Domain, labels=None):
