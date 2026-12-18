@@ -167,7 +167,8 @@ def test_headers_validate_against_the_schema():
     for codec_id in available():
         codec = get(codec_id)
         for dom, x in cases:
-            desc = codec.encode(x, dom, 1e-2, eps_rel=1e-3, value_range=(float(x.min()), float(x.max())))
+            kw = {"tau": 0.5} if codec.supports_conservation else {}  # conserving codecs need a tolerance
+            desc = codec.encode(x, dom, 1e-2, eps_rel=1e-3, value_range=(float(x.min()), float(x.max())), **kw)
             validator.validate(desc.header)
             validator.validate(Description.from_bytes(desc.to_bytes()).header)
     # our own built-in validator agrees with jsonschema on valid and invalid headers
