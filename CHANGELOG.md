@@ -11,3 +11,5 @@
   integrals, local refinement, in-process verification), with `project`, `feasible`, `regions_for` and
   `recovery_inputs`; the `lsq-projection` and `tightened-bound` constraint baselines; `bit_exact_decode` on the
   Lorenzo codec.
+- `certified`: value-level marked refinement (only the fewest same-sign values of an infeasible region are re-coded) and
+  the box share `beta="auto"` (the encoder keeps the share with the fewest payload bits), new default.

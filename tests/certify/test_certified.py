@@ -30,8 +30,20 @@ def _encode(x, domain, eps, tau, **kw):
     return codec, codec.encode(x, domain, eps, tau=tau, **kw)
 
 
+def _head(desc):
+    entry = next(e for e in desc.header["streams"] if e["name"] == "refine")
+    return decode_ints(desc.stream("refine"), entry["count"])
+
+
 def _levels(desc, n_regions):
-    return decode_ints(desc.stream("refine"), n_regions)
+    """The refinement mode of every region: 0 none, 1..3 marked values at that level, 4 stored exactly."""
+    return _head(desc)[:n_regions]
+
+
+def _refined_values(desc, n_regions):
+    """(number of refined values, number of regions that refine values)."""
+    counts = _head(desc)[n_regions:]
+    return int(counts.sum()), int(counts.size)
 
 
 def test_registered():
@@ -272,32 +284,84 @@ def test_edge_region_layouts(rng):
     assert np.abs(y - c).max() <= 0.01
 
 
-def _rate_ratio():
+def _rate_ratio(beta="auto"):
     x = power_law_field(256, 3.0)
     dom = Domain.grid(x.shape)
     eps = 1e-3 * float(x.max() - x.min())
     tau = 0.01 * eps * 256
-    cert = get("certified", beta=0.05, block=16).encode(x, dom, eps, tau=tau)
+    cert = get("certified", beta=beta, block=16).encode(x, dom, eps, tau=tau)
     plain = get("lorenzo").encode(x, dom, eps)
-    return cert.payload_bits / plain.payload_bits, cert.payload_bits, plain.payload_bits
+    return cert.payload_bits / plain.payload_bits, cert, plain.payload_bits
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BLOCKED design question: the region-level refinement of the brief (levels at eps_q / 4**level over "
-    "the whole region) costs about 2 bits per refined value on 15 % of the regions and measures 1.148; value-level "
-    "marked refinement is estimated at 1.03 (see the engine-certify report)",
-)
 def test_rate_overhead_is_small():
-    ratio, cert_bits, plain_bits = _rate_ratio()
-    print(f"rate ratio certified/lorenzo = {ratio:.4f} ({cert_bits} / {plain_bits} bits)")
-    assert ratio < 1.10
+    ratio, cert, plain_bits = _rate_ratio()
+    print(f"rate ratio certified(auto)/lorenzo = {ratio:.4f} ({cert.payload_bits} / {plain_bits} bits)")
+    assert ratio < 1.05
 
 
 def test_rate_overhead_is_recorded_and_bounded():
-    ratio, cert_bits, plain_bits = _rate_ratio()
-    print(f"rate ratio certified/lorenzo = {ratio:.4f} ({cert_bits} / {plain_bits} bits)")
-    assert ratio < 1.20
+    for beta in (*certify.AUTO_BETAS, "auto"):
+        ratio, cert, plain_bits = _rate_ratio(beta)
+        n_vals, n_regs = _refined_values(cert, 256)
+        used = cert.header["codec"]["params"]["beta"]
+        print(f"beta {beta} (used {used}): ratio {ratio:.4f}, refined values {n_vals} in {n_regs} regions")
+        assert ratio < 1.20
+
+
+def test_marked_refinement_refines_values_not_regions(rng):
+    x = smooth_field((64, 64), rng, noise=0.2)
+    dom = Domain.grid(x.shape)
+    eps = 1e-3 * float(x.max() - x.min())
+    lab, R, w, W = region_weights(dom, block=8)
+    tau = 0.005 * eps * float(W.max())
+    codec, desc = _encode(x, dom, eps, tau, block=8, beta=0.02)
+    modes = _levels(desc, R)
+    n_vals, n_regs = _refined_values(desc, R)
+    assert 0 < n_regs and n_vals < int(((modes >= 1) & (modes <= 3)).sum()) * 64  # fewer than whole regions
+    inp = recovery_inputs(desc, dom)
+    p = desc.header["codec"]["params"]
+    ok = feasible(inp["v0"], inp["weights"], inp["labels"], R, inp["targets"], inp["box"], p["delta"])
+    assert ok[modes < 4].all()
+    y = codec.decode(Description.from_bytes(desc.to_bytes()), dom)
+    assert np.abs(y - x).max() <= eps and integral_errors(x, y, dom, lab, R).max() <= tau
+
+
+def test_refined_positions_round_trip(rng):
+    x = smooth_field((64, 64), rng, noise=0.2)
+    dom = Domain.grid(x.shape)
+    eps = 1e-3 * float(x.max() - x.min())
+    lab, R, w, W = region_weights(dom, block=8)
+    codec, desc = _encode(x, dom, eps, 0.005 * eps * float(W.max()), block=8, beta=0.02)
+    desc = Description.from_bytes(desc.to_bytes())
+    inp = recovery_inputs(desc, dom)
+    base = get("lorenzo")
+    v0b = base.decode(base.encode(x, dom, inp["eps_q"]), dom).reshape(-1)
+    modes = _levels(desc, R)
+    n_vals, _ = _refined_values(desc, R)
+    changed = np.flatnonzero(inp["v0"] != v0b)
+    exact = modes[lab] == 4
+    marked = changed[~exact[changed]]
+    assert 0 < marked.size <= n_vals  # a refined value whose code is 0 may stay equal
+    assert (modes[lab[marked]] >= 1).all()
+    assert np.abs(inp["v0"][marked] - x.reshape(-1)[marked]).max() <= inp["eps_q"] / 4 * (1 + 1e-12)
+    # the decoder rebuilds the same v0 from the container as the encoder simulated
+    assert np.array_equal(inp["v0"], recovery_inputs(Description.from_bytes(desc.to_bytes()), dom)["v0"])
+
+
+def test_beta_auto_chooses_the_fewest_bits_and_decodes(rng):
+    x = smooth_field((64, 64), rng, noise=0.1)
+    dom = Domain.grid(x.shape)
+    eps = 1e-3 * float(x.max() - x.min())
+    lab, R, w, W = region_weights(dom, block=8)
+    tau = 0.01 * eps * float(W.max())
+    bits = {b: get("certified", beta=b, block=8).encode(x, dom, eps, tau=tau).payload_bits for b in certify.AUTO_BETAS}
+    codec, desc = _encode(x, dom, eps, tau, block=8)
+    assert codec.params["beta"] == "auto"
+    assert desc.payload_bits == min(bits.values())
+    assert bits[desc.header["codec"]["params"]["beta"]] == min(bits.values())
+    y = codec.decode(Description.from_bytes(desc.to_bytes()), dom)
+    assert np.abs(y - x).max() <= eps and integral_errors(x, y, dom, lab, R).max() <= tau
 
 
 def test_header_validates_against_the_schema(rng):
@@ -315,11 +379,13 @@ def test_header_validates_against_the_schema(rng):
         assert key in p
     assert "delta" in p and "exact_regions" in p
     names = [s["name"] for s in h["streams"]]
-    assert names == ["base.residual", "base.escapes", "targets", "refine", "refine.residual"]
+    assert names == ["base.residual", "base.escapes", "targets", "refine", "refine.positions", "refine.residual"]
     roles = {s["name"]: (s["role"], s["coder"]) for s in h["streams"]}
     assert roles["base.escapes"] == ("escapes", "raw") and roles["base.residual"] == ("residual", "ans-static")
     assert roles["targets"] == ("side", "ans-static") and roles["refine"] == ("side", "ans-static")
+    assert roles["refine.positions"] == ("side", "ans-static")
     assert roles["refine.residual"] == ("residual", "ans-static")
+    assert p["beta"] in certify.AUTO_BETAS
     assert set(h["conservation"]) == {"tau", "regions", "n_regions", "weights"}
     again = Description.from_bytes(desc.to_bytes())
     assert again.header == desc.header

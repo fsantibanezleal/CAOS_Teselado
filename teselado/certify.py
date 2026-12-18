@@ -37,6 +37,7 @@ from teselado.tree import KdTree
 
 _EPS64 = 2.220446049250313e-16
 _WEIGHTS_KIND = {"grid": "cell-volume", "latlon": "cos-latitude", "mesh2d": "lumped-area", "pointcloud": "given"}
+AUTO_BETAS = (0.02, 0.035, 0.05, 0.08)  # the box shares the encoder tries when beta is "auto"
 MAX_LEVEL = 3  # refinement levels 1..3; level 4 in the ``refine`` stream marks a region stored exactly
 EXACT = MAX_LEVEL + 1
 
@@ -322,7 +323,10 @@ class _Plan:
         if not (self.wk > 0).all():
             raise ValueError(f"region {int(np.flatnonzero(self.wk <= 0)[0])} has no positive weight")
         self.w_max = float(self.wk.max())
-        self.n_max = int(np.bincount(self.labels).max())
+        self.counts = np.bincount(self.labels, minlength=self.n_regions)
+        self.n_max = int(self.counts.max())
+        self.order = np.argsort(self.labels, kind="stable")  # the values of region k, ascending, from starts[k]
+        self.starts = np.cumsum(self.counts) - self.counts
         self.delta = float(params["delta"])
         self.k_func = int(params.get("functionals", 1))
         self.b = beta * self.eps if boxed else 0.0
@@ -348,6 +352,10 @@ class _Plan:
 
     def moments(self, v):
         return _moments(self.phi, self.w, self.labels, self.n_regions, v)
+
+
+def _cat(parts) -> np.ndarray:
+    return np.concatenate(parts).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
 
 
 def _check_codes(m, steps):
@@ -540,6 +548,18 @@ class _Conserving(_Wrapper):
             if labels is None:
                 raise ValueError("regions 'given' needs labels")
             params["labels_sha256"] = _labels_sha256(labels)
+        betas = AUTO_BETAS if params.get("beta") == "auto" else [params.get("beta")]
+        best = None
+        for beta in betas:  # "auto": the encoder keeps the box share with the fewest payload bits
+            trial = dict(params)
+            if beta is not None:
+                trial["beta"] = beta
+            desc = self._encode_one(x, domain, eps, tau, trial, vmin, vmax, eps_rel, value_range, labels, kind)
+            if best is None or desc.payload_bits < best.payload_bits:
+                best = desc
+        return best
+
+    def _encode_one(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
         plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
         xf = x.reshape(-1).astype(np.float64)
         base = get(params["base"], **params["base_params"])
@@ -554,7 +574,7 @@ class _Conserving(_Wrapper):
         pred = _check_codes(plan.moments(v0b), plan.steps) if mode == "base" else None
         specs = self._join_base(base_desc) + [_pack_targets(q, pred, mode)]
         if self._refines:
-            levels, v0, box, refine_specs, n_exact = self._refine(plan, xf, v0b, box, mhat)
+            v0, box, refine_specs, n_exact = self._refine(plan, xf, v0b, box, mhat)
             specs += refine_specs
             params["exact_regions"] = n_exact
         desc = make_description(
@@ -613,6 +633,8 @@ class _Conserving(_Wrapper):
                 raise DescriptionError("the description carries no conservation record")
             if params["delta"] is None:
                 raise DescriptionError("the description does not record the decoder tolerance delta")
+            if params.get("beta") == "auto":
+                raise DescriptionError("the description does not record the box share beta the encoder chose")
             dtype = np.dtype(h["value"]["dtype"])
             eps = float(h["bound"]["eps"])
             tau = float(h["conservation"]["tau"])
@@ -639,7 +661,7 @@ class _Conserving(_Wrapper):
             mhat = q * plan.steps
             v0 = v0b
             if self._refines:
-                v0, box = self._apply_refinement(plan, data, v0b, box)
+                v0, box = self._apply_refinement(plan, data, {e["name"]: e["count"] for e in h["streams"]}, v0b, box)
             v0_in = v0 if perturb is None else np.asarray(perturb("v0", v0.copy()), dtype=np.float64)
             v, lam, iters = self._solve(plan, v0_in, box, mhat, perturb)
         except DescriptionError:
@@ -648,7 +670,7 @@ class _Conserving(_Wrapper):
             raise DescriptionError(f"cannot decode the streams: {exc}") from exc
         return {"plan": plan, "v0": v0, "box": box, "targets": mhat, "v": v, "lam": lam, "iterations": iters}
 
-    def _apply_refinement(self, plan, data, v0b, box):
+    def _apply_refinement(self, plan, data, counts, v0b, box):
         return v0b, box
 
     def _solve(self, plan, v0, box, mhat, perturb):
@@ -683,9 +705,12 @@ class CertifiedCodec(_Conserving):
 
     @classmethod
     def _validate_conserving(cls, params):
-        beta = _take(params, "beta", 0.05)
+        beta = _take(params, "beta", "auto")
         exact = _take(params, "exact_regions", None)
-        out = {"beta": _num(beta, "beta", lo=0.0, hi=1.0, strict_lo=True, strict_hi=True)}
+        if beta == "auto":
+            out = {"beta": "auto"}
+        else:
+            out = {"beta": _num(beta, "beta", lo=0.0, hi=1.0, strict_lo=True, strict_hi=True)}
         if exact is not None:
             out["exact_regions"] = _int(exact, "exact_regions", 0)
         return out
@@ -701,63 +726,135 @@ class CertifiedCodec(_Conserving):
             ok |= frozen & (np.abs(g0 - mom_true) <= plan.tol).all(axis=1)
         return ok
 
+    def _mark_region(self, plan, k, xf, v0b, box, mhat, mom_true):
+        """Value-level refinement of one infeasible region (K = 1): (ranks, level, codes) or None for exact storage.
+
+        Refines the values whose base error ``e = u - v0`` has the sign of the residual ``r``, largest ``w |e|`` first,
+        the fewest that make the region feasible (with the delta margin) or bring its integral within tau'; each at
+        ``eps_q / 4**level`` keeping its box. Level 1 first; if all same-sign values do not suffice, levels 2 and 3.
+        """
+        idx = plan.order[plan.starts[k] : plan.starts[k] + plan.counts[k]]
+        e, wi, bx = xf[idx] - v0b[idx], plan.w[idx], box[idx]
+        s0 = float(np.dot(wi, v0b[idx]))
+        r = float(mhat[k, 0]) - s0
+        cap = float(np.dot(wi, np.where(bx > 0, np.maximum(bx - plan.delta, 0.0), 0.0)))
+        cand = np.flatnonzero((np.sign(e) == np.sign(r)) & (bx > 0) & (e != 0))
+        cand = cand[np.lexsort((cand, -wi[cand] * np.abs(e[cand])))]
+        for level in range(1, MAX_LEVEL + 1):
+            if cand.size == 0:
+                break
+            step = 2.0 * plan.eps_q / 4.0**level
+            codes = np.rint(e[cand] / step).astype(np.int64)
+            gain = np.cumsum(wi[cand] * codes * step)
+            ok = (np.abs(r - gain) <= cap) | (np.abs(s0 + gain - mom_true[k, 0]) <= plan.tol[k, 0])
+            hit = np.flatnonzero(ok)
+            if hit.size:
+                keep = np.sort(cand[: hit[0] + 1])
+                return keep, level, np.rint(e[keep] / step).astype(np.int64)
+        return None
+
     def _refine(self, plan, xf, v0b, box_base, mhat):
         n_regions, lab = plan.n_regions, plan.labels
         mom_true = plan.moments(xf)
-        levels = np.zeros(n_regions, dtype=np.int64)
-        v0, box, codes = v0b.copy(), box_base.copy(), np.zeros(xf.size, dtype=np.int64)
-        while True:
-            ok = self._accepted(plan, v0, box, mhat, mom_true)
-            bad = np.flatnonzero(~ok & (levels < EXACT))
-            if bad.size == 0:
-                break
-            levels[bad] += 1  # each pass raises some level: at most EXACT passes
-            lvl = levels[lab]
-            v0, box, codes = v0b.copy(), box_base.copy(), np.zeros(xf.size, dtype=np.int64)
-            for level in range(1, MAX_LEVEL + 1):
-                sel = lvl == level
-                if sel.any():
-                    step = 2.0 * plan.eps_q / 4.0**level
-                    codes[sel] = np.rint((xf[sel] - v0b[sel]) / step).astype(np.int64)
-                    v0[sel] = v0b[sel] + codes[sel] * step
-            ex = lvl == EXACT
-            v0[ex] = xf[ex]
-            box[ex] = 0.0
-        lvl = levels[lab]
-        sel = (lvl >= 1) & (lvl <= MAX_LEVEL)
-        block = encode_ints(codes[sel])
+        v0, box = v0b.copy(), box_base.copy()
+        modes = np.zeros(n_regions, dtype=np.int64)
+        marks: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # region -> (ranks, codes), refined values only
+        ok = self._accepted(plan, v0, box, mhat, mom_true)
+        if plan.k_func == 1:
+            for k in np.flatnonzero(~ok):
+                res = self._mark_region(plan, int(k), xf, v0b, box_base, mhat, mom_true)
+                if res is None:
+                    modes[k] = EXACT
+                    continue
+                ranks, level, codes = res
+                modes[k] = level
+                marks[int(k)] = (ranks, codes)
+        else:  # K = 3: whole regions at rising levels (a sign rule does not exist for three functionals)
+            while True:
+                bad = np.flatnonzero(~ok & (modes < EXACT))
+                if bad.size == 0:
+                    break
+                modes[bad] += 1  # each pass raises some level: at most EXACT passes
+                v0, box = v0b.copy(), box_base.copy()
+                lvl = modes[lab]
+                for level in range(1, MAX_LEVEL + 1):
+                    sel = lvl == level
+                    if sel.any():
+                        step = 2.0 * plan.eps_q / 4.0**level
+                        v0[sel] = v0b[sel] + np.rint((xf[sel] - v0b[sel]) / step) * step
+                ex = lvl == EXACT
+                v0[ex], box[ex] = xf[ex], 0.0
+                ok = self._accepted(plan, v0, box, mhat, mom_true)
+            for k in np.flatnonzero((modes >= 1) & (modes <= MAX_LEVEL)):
+                idx = plan.order[plan.starts[k] : plan.starts[k] + plan.counts[k]]
+                step = 2.0 * plan.eps_q / 4.0 ** int(modes[k])
+                marks[int(k)] = (np.arange(idx.size), np.rint((xf[idx] - v0b[idx]) / step).astype(np.int64))
+        gaps, counts, codes_all = [], [], []
+        for k in sorted(marks):
+            ranks, codes = marks[k]
+            idx = plan.order[plan.starts[k] : plan.starts[k] + plan.counts[k]][ranks]
+            if plan.k_func == 1:
+                v0[idx] = v0b[idx] + codes * (2.0 * plan.eps_q / 4.0 ** int(modes[k]))
+            gaps.append(np.diff(ranks, prepend=-1) - 1)
+            counts.append(ranks.size)
+            codes_all.append(codes)
+        ex = modes[lab] == EXACT
+        if plan.k_func == 1:
+            v0[ex], box[ex] = xf[ex], 0.0
+        codes_cat, gaps_cat = _cat(codes_all), _cat(gaps)
+        head = np.concatenate([modes, np.asarray(counts, dtype=np.int64)])
+        block = encode_ints(codes_cat)
         out = bytearray()
         put_varint(out, len(block))
         out += block
-        ex_idx = np.flatnonzero(lvl == EXACT)
+        ex_idx = np.flatnonzero(ex)
         out += EscapeCoder.encode(ex_idx, xf[ex_idx])
         specs = [
-            StreamSpec("refine", "side", "ans-static", n_regions, encode_ints(levels)),
-            StreamSpec("refine.residual", "residual", "ans-static", int(sel.sum() + ex_idx.size), bytes(out)),
+            StreamSpec("refine", "side", "ans-static", n_regions + len(counts), encode_ints(head)),
+            StreamSpec("refine.positions", "side", "ans-static", int(gaps_cat.size), encode_ints(gaps_cat)),
+            StreamSpec("refine.residual", "residual", "ans-static", int(codes_cat.size + ex_idx.size), bytes(out)),
         ]
-        return levels, v0, box, specs, int((levels == EXACT).sum())
+        return v0, box, specs, int((modes == EXACT).sum())
 
     # decoder side -------------------------------------------------------------------------------------------------
-    def _apply_refinement(self, plan, data, v0b, box):
-        if "refine" not in data or "refine.residual" not in data:
-            raise DescriptionError("the refine streams are missing")
-        levels = decode_ints(data["refine"], plan.n_regions)
-        if levels.min() < 0 or levels.max() > EXACT:
-            raise DescriptionError("a refinement level lies outside 0..4")
-        lvl = levels[plan.labels]
-        sel = (lvl >= 1) & (lvl <= MAX_LEVEL)
+    def _apply_refinement(self, plan, data, counts, v0b, box):
+        for name in ("refine", "refine.positions", "refine.residual"):
+            if name not in data:
+                raise DescriptionError(f"the {name} stream is missing")
+        n_regions = plan.n_regions
+        head = decode_ints(data["refine"], counts["refine"])
+        if head.size < n_regions:
+            raise DescriptionError("the refine stream is shorter than the number of regions")
+        modes, cnt = head[:n_regions], head[n_regions:]
+        if modes.min() < 0 or modes.max() > EXACT:
+            raise DescriptionError("a refinement mode lies outside 0..4")
+        regs = np.flatnonzero((modes >= 1) & (modes <= MAX_LEVEL))
+        if cnt.size != regs.size or (cnt.size and (cnt.min() < 1 or (cnt > plan.counts[regs]).any())):
+            raise DescriptionError("the refined-value counts do not match the refined regions")
+        total = int(cnt.sum())
+        gaps = decode_ints(data["refine.positions"], total)
+        if total and gaps.min() < 0:
+            raise DescriptionError("a refined position gap is negative")
         raw = data["refine.residual"]
         blen, pos = get_varint(raw, 0)
         if pos + blen > len(raw):
             raise DescriptionError("the refine.residual stream is truncated")
-        codes = decode_ints(raw[pos : pos + blen], int(sel.sum()))
+        codes = decode_ints(raw[pos : pos + blen], total)
         ex_idx, ex_vals = EscapeCoder.decode(raw[pos + blen :], np.float64)
-        if not np.array_equal(ex_idx, np.flatnonzero(lvl == EXACT)):
+        if not np.array_equal(ex_idx, np.flatnonzero(modes[plan.labels] == EXACT)):
             raise DescriptionError("the exact values do not match the regions marked exact")
         v0, box = v0b.copy(), box.copy()
-        sel_idx = np.flatnonzero(sel)
-        steps = 2.0 * plan.eps_q / 4.0 ** lvl[sel_idx].astype(np.float64)
-        v0[sel_idx] = v0b[sel_idx] + codes * steps
+        if total:
+            owner = np.repeat(regs, cnt)
+            run = np.cumsum(gaps + 1)
+            first = np.cumsum(cnt) - cnt
+            base = np.where(first > 0, run[np.maximum(first - 1, 0)], 0)
+            ranks = run - np.repeat(base, cnt) - 1
+            if (ranks >= plan.counts[owner]).any():
+                raise DescriptionError("a refined position lies outside its region")
+            flat = plan.order[plan.starts[owner] + ranks]
+            steps = 2.0 * plan.eps_q / 4.0 ** modes[owner].astype(np.float64)
+            v0[flat] = v0b[flat] + codes * steps
         v0[ex_idx] = ex_vals
         box[ex_idx] = 0.0
         return v0, box
