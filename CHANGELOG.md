@@ -7,6 +7,9 @@
   `codecs` extra publishes wheels only from Python 3.11.
 
 ### Added
+- Training for the product's train stage: the record of `fit` gains `curve` (validation relative L2 at every evaluation), `train_seconds`,
+  `eval_seconds` and, for `set-field` and `tessellation`, `val_rel_l2_mean` (the patch-mean reference); `fit` takes one domain per field
+  (`domain` as a sequence, `val_domains`) for those two codecs, with per-domain structures in a 64-entry least-recently-used cache.
 - Bound-targeted tessellation with certified prefixes: the `tessellation` codec (quad and k-d candidate trees pruned bottom-up on coded bits, a
   residual set-field network with patch-scale conditioning, per-patch per-prefix certified bounds) and the `tesela` certified codec on top of it;
   `Description.truncate`, a default `Codec.decode_prefix`, certified prefix propagation and `residual_codes`.
