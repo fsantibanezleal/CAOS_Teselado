@@ -23,13 +23,18 @@ from teselado.quantize import dequantize, dual_quantize
 
 
 # residual ---------------------------------------------------------------------------------------------------------
-def code_residual(u, p, eps: float) -> list[StreamSpec]:
-    """The ``residual`` stream of the dual-quantized difference ``u - p`` (any shape, coded in C order)."""
+def residual_codes(u, p, eps: float) -> np.ndarray:
+    """The integers :func:`code_residual` entropy codes: dual-quantized ``u - p`` (int64, flat, C order)."""
     a = np.asarray(u, dtype=np.float64)
     b = np.asarray(p, dtype=np.float64)
     if a.shape != b.shape:
         raise ValueError(f"field shape {a.shape} and prediction shape {b.shape} differ")
-    codes = dual_quantize(a - b, eps).reshape(-1)
+    return dual_quantize(a - b, eps).reshape(-1)
+
+
+def code_residual(u, p, eps: float) -> list[StreamSpec]:
+    """The ``residual`` stream of the dual-quantized difference ``u - p`` (any shape, coded in C order)."""
+    codes = residual_codes(u, p, eps)
     return [StreamSpec("residual", "residual", "ans-static", int(codes.size), encode_ints(codes))]
 
 
@@ -250,5 +255,5 @@ class TrainableMixin:
 
 __all__ = [
     "TrainableMixin", "assemble_patches", "check_patch_param", "code_residual", "decode_means", "decode_residual",
-    "encode_means", "extract_patches", "patch_grid",
+    "encode_means", "extract_patches", "patch_grid", "residual_codes",
 ]
