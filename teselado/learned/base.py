@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import struct
+from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -43,6 +45,31 @@ def parse_state(blob: bytes) -> tuple[str, dict[str, Any], dict[str, np.ndarray]
         raise ValueError(f"cannot read the state file: {exc}") from exc
 
 
+class DomainCache:
+    """A bounded least-recently-used cache of per-domain structures (trees, tessellations), keyed by the domain's
+    ``sha256()`` plus the parameters that shape the structure; it never holds more than ``maxsize`` entries."""
+
+    def __init__(self, maxsize: int = 64) -> None:
+        self.maxsize = int(maxsize)
+        self._items: OrderedDict[Any, Any] = OrderedDict()
+
+    def get(self, key: Any, build: Callable[[], Any]) -> Any:
+        if key in self._items:
+            self._items.move_to_end(key)
+            return self._items[key]
+        value = build()
+        self._items[key] = value
+        while len(self._items) > self.maxsize:
+            self._items.popitem(last=False)
+        return value
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def clear(self) -> None:
+        self._items.clear()
+
+
 class LearnedCodec(TrainableMixin, Codec):
     """A codec whose prediction comes from a network trained with :func:`teselado.learned.fit`.
 
@@ -56,6 +83,8 @@ class LearnedCodec(TrainableMixin, Codec):
     bit_exact_decode = False
     KINDS: ClassVar[tuple[str, ...]] = ("grid", "latlon")
     default_batch: ClassVar[int] = 16
+    # True when the training hooks take one domain per field (a list of domains in the ``domain`` argument)
+    multi_domain: ClassVar[bool] = False
 
     def __init__(self, **params: Any) -> None:
         self._module: torch.nn.Module | None = None
@@ -148,7 +177,8 @@ class LearnedCodec(TrainableMixin, Codec):
         return fit(self, samples, domain, **kwargs)
 
     def _prepare(self, fields: list[np.ndarray], domain: Domain, lo: float, hi: float) -> Any:
-        """Per-training-run context for sampling and validation (for example the tessellation)."""
+        """Per-training-run context for sampling and validation (for example the tessellation). ``domain`` is a list
+        with one domain per field when ``multi_domain`` is True and the fields have distinct domains."""
         return None
 
     def _train_batch(self, ctx: Any, fields: list[np.ndarray], domain: Domain, rng, batch: int, lo: float, hi: float):
@@ -158,7 +188,8 @@ class LearnedCodec(TrainableMixin, Codec):
         raise NotImplementedError
 
     def _validate(self, module: torch.nn.Module, ctx: Any, fields, domain: Domain, lo: float, hi: float, device):
-        """Metrics on whole validation fields; must include ``rel_l2``."""
+        """Metrics on whole validation fields; must include ``rel_l2`` (and ``rel_l2_mean``, the patch-mean reference,
+        when the codec predicts patch means)."""
         raise NotImplementedError
 
 

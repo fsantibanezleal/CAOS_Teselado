@@ -40,7 +40,7 @@ from teselado.codecs.residual import check_patch_param, code_residual, decode_re
 from teselado.description import Description, DescriptionError, StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.learned.base import LearnedCodec
+from teselado.learned.base import DomainCache, LearnedCodec
 from teselado.learned.nets import FilmSiren, SetEncoder, deterministic_cpu
 from teselado.quantize import dequantize, dual_quantize
 
@@ -204,14 +204,16 @@ class TessellationCodec(LearnedCodec):
     id = "tessellation"
     KINDS = ("grid", "latlon", "mesh2d", "pointcloud")
     default_batch = 32
+    multi_domain = True
 
     def __init__(self, **params: Any) -> None:
         self._perturb: Callable[[np.ndarray], np.ndarray] | None = None  # test hook: noise on the network output
         self._pending: dict[str, Any] | None = None
         self._last_record: dict[str, Any] | None = None
         self._val_track: dict[str, Any] = {"rel": math.inf, "per": None}
-        self._trees: dict[tuple, T.CandidateTree] = {}
-        self._pts: dict[str, np.ndarray] = {}
+        self._trees = DomainCache()  # candidate trees, points and training contexts: 64 domains at most each
+        self._pts = DomainCache()
+        self._tctx = DomainCache()
         super().__init__(**params)
 
     # parameters ---------------------------------------------------------------------------------------------------
@@ -283,12 +285,7 @@ class TessellationCodec(LearnedCodec):
 
     # geometry -----------------------------------------------------------------------------------------------------
     def _points(self, domain: Domain) -> np.ndarray:
-        key = domain.sha256()
-        if key not in self._pts:
-            if len(self._pts) >= 4:
-                self._pts.clear()
-            self._pts[key] = np.ascontiguousarray(domain.points()[:, :2])
-        return self._pts[key]
+        return self._pts.get(domain.sha256(), lambda: np.ascontiguousarray(domain.points()[:, :2]))
 
     @staticmethod
     def _tree_args(params: dict[str, Any], domain: Domain) -> tuple[int, int]:
@@ -302,14 +299,9 @@ class TessellationCodec(LearnedCodec):
     def _tree(self, domain: Domain, params: dict[str, Any]) -> T.CandidateTree:
         hi, lo = self._tree_args(params, domain)
         key = (domain.sha256(), hi, lo)
-        if key not in self._trees:
-            if len(self._trees) >= 4:
-                self._trees.clear()
-            if domain.shape is not None:
-                self._trees[key] = T.CandidateTree.quad(domain.shape, hi, lo)
-            else:
-                self._trees[key] = T.CandidateTree.kd(domain.points(), hi, lo)
-        return self._trees[key]
+        if domain.shape is not None:
+            return self._trees.get(key, lambda: T.CandidateTree.quad(domain.shape, hi, lo))
+        return self._trees.get(key, lambda: T.CandidateTree.kd(domain.points(), hi, lo))
 
     # the encoder ---------------------------------------------------------------------------------------------------
     def _node_data(self, module, u, tree, pts, eps, delta) -> T.NodeData:
@@ -729,25 +721,44 @@ class TessellationCodec(LearnedCodec):
         return visited
 
     # training -----------------------------------------------------------------------------------------------------
+    def _train_ctx(self, domain: Domain) -> dict[str, Any]:
+        """The candidate tree of the domain, its points and the candidates by depth (cached per domain)."""
+
+        def build() -> dict[str, Any]:
+            tree = self._tree(domain, {**self._params, "adapt_tree": True})
+            by_depth: dict[int, np.ndarray] = {}
+            cand = tree.candidates
+            for d in np.unique(tree.depth[cand]):
+                by_depth[int(d)] = cand[tree.depth[cand] == d]
+            return {"tree": tree, "pts": self._points(domain), "depths": by_depth, "keys": sorted(by_depth)}
+
+        return self._tctx.get(domain.sha256(), build)
+
     def _prepare(self, fields, domain, lo, hi):
-        tree = self._tree(domain, {**self._params, "adapt_tree": True})
         self._val_track = {"rel": math.inf, "per": None}
-        by_depth: dict[int, np.ndarray] = {}
-        cand = tree.candidates
-        for d in np.unique(tree.depth[cand]):
-            by_depth[int(d)] = cand[tree.depth[cand] == d]
-        return {"tree": tree, "pts": self._points(domain), "depths": by_depth, "span": max(hi - lo, 1e-30)}
+        span = max(hi - lo, 1e-30)
+        if isinstance(domain, Domain):
+            return {**self._train_ctx(domain), "span": span}
+        return {"span": span}  # one domain per field: their trees are built when drawn, in the bounded caches
 
     def _train_batch(self, ctx, fields, domain, rng, batch, lo, hi):
-        tree, pts, depths = ctx["tree"], ctx["pts"], ctx["depths"]
-        keys = sorted(depths)
+        per_field = not isinstance(domain, Domain)
+        if not per_field:
+            tc = ctx
         rows = []
         for _ in range(batch):
             for attempt in range(20):
+                if per_field:
+                    k = int(rng.integers(len(fields)))
+                    tc = self._train_ctx(domain[k])
+                depths = tc["depths"]
+                keys = tc["keys"]
                 d = keys[int(rng.integers(len(keys)))]
                 node = int(depths[d][int(rng.integers(depths[d].size))])
-                f = np.asarray(fields[int(rng.integers(len(fields)))], dtype=np.float64).reshape(-1)
-                idx = tree.indices(node)
+                if not per_field:
+                    k = int(rng.integers(len(fields)))
+                f = np.asarray(fields[k], dtype=np.float64).reshape(-1)
+                idx = tc["tree"].indices(node)
                 v = f[idx]
                 if not np.isfinite(v).all():
                     raise ValueError("a training field has non-finite values")
@@ -755,7 +766,7 @@ class TessellationCodec(LearnedCodec):
                 g = float(np.abs(dev).max())
                 if g > 1e-9 * ctx["span"] or attempt == 19:
                     break
-            sub = unit_coords(pts[idx])
+            sub = unit_coords(tc["pts"][idx])
             take = np.arange(idx.size)
             if idx.size > TRAIN_POINTS:
                 take = np.sort(rng.choice(idx.size, TRAIN_POINTS, replace=False))
@@ -779,20 +790,23 @@ class TessellationCodec(LearnedCodec):
 
     def _validate(self, module, ctx, fields, domain, lo, hi, device):
         """Relative L2 of the prefix reconstructions over the whole fields, averaged over the depths of the tree."""
-        tree, pts = ctx["tree"], ctx["pts"]
         q = module.n_q
         per = np.zeros(q)
+        per_mean = 0.0  # the same with every node predicted by its own mean (the network's output replaced by zero)
         count = 0
         with torch.no_grad():
-            for a in fields:
+            for i, a in enumerate(fields):
+                tc = self._train_ctx(domain if isinstance(domain, Domain) else domain[i])
+                tree, pts = tc["tree"], tc["pts"]
                 f = np.asarray(a, dtype=np.float64).reshape(-1)
                 den = float(np.linalg.norm(f - f.mean())) or 1.0
-                for nodes in ctx["depths"].values():
+                for nodes in tc["depths"].values():
                     idxs = [tree.indices(n) for n in nodes]
                     counts = np.array([i.size for i in idxs], dtype=np.int64)
                     coords = [unit_coords(pts[i]) for i in idxs]
                     s_all = patch_scale(counts)
                     sse = np.zeros(q)
+                    sse_mean = 0.0
                     for pos in chunk_plan(counts):
                         c, m = _pad(coords, counts, pos)
                         vals = np.zeros(m.shape, dtype=np.float32)
@@ -811,14 +825,16 @@ class TessellationCodec(LearnedCodec):
                             n = int(counts[p])
                             v = f[idxs[p]]
                             sse += (((mean[b] + gain[b] * y[:, b, :n]) - v[None]) ** 2).sum(axis=1)
+                            sse_mean += float(((v - mean[b]) ** 2).sum())
                     per += np.sqrt(sse) / den
+                    per_mean += math.sqrt(sse_mean) / den
                     count += 1
         per = per / max(count, 1)
         rel = float(per[-1])
         trk = self._val_track
         if trk["per"] is None or rel < trk["rel"]:
             trk["rel"], trk["per"] = rel, [float(v) for v in per]
-        return {"rel_l2": rel}
+        return {"rel_l2": rel, "rel_l2_mean": per_mean / max(count, 1)}
 
     def fit(self, samples, domain: Domain, **kwargs: Any):
         """Train on fields of ``domain`` (see :func:`teselado.learned.train.fit`); the record adds
