@@ -35,7 +35,10 @@ def _coverage(tree, shape):
     return count
 
 
-@pytest.mark.parametrize("shape,patch", [((16, 16), 4), ((10, 7), 4), ((5, 9, 6), 2), ((33,), 8), ((1, 1), 1), ((3, 50), 8)])
+CASES = [((16, 16), 4), ((10, 7), 4), ((5, 9, 6), 2), ((33,), 8), ((1, 1), 1), ((3, 50), 8)]
+
+
+@pytest.mark.parametrize("shape,patch", CASES)
 def test_uniform_tree_covers_every_value_once(shape, patch):
     t = RegionTree.uniform(shape, patch)
     assert np.all(_coverage(t, shape) == 1)

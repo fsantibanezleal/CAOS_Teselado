@@ -19,7 +19,8 @@ def test_bound_holds_on_a_million_values(dtype, rel):
     xh_cast = xh.astype(dtype)
     bad = verify_bound(x, xh_cast, eps)
     assert bad.dtype.kind == "i"
-    assert np.abs(xh_cast.astype(np.float64)[np.setdiff1d(np.arange(x.size), bad)] - x[np.setdiff1d(np.arange(x.size), bad)]).max() <= eps
+    keep = np.setdiff1d(np.arange(x.size), bad)
+    assert np.abs(xh_cast.astype(np.float64)[keep] - x[keep]).max() <= eps
 
 
 def test_verify_bound_flags_violations_nan_and_inf():
