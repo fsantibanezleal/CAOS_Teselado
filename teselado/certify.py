@@ -280,6 +280,36 @@ def feasible(v0, w, labels, n_regions, targets, box, delta, functionals=1, coord
 
 
 # parameters and budget ---------------------------------------------------------------------------------------------
+def _make_base(base: str, base_params: dict[str, Any]) -> Codec:
+    """An instance of the base codec. A trained base's ``state_sha256`` is a record, not a constructor parameter: it is
+    checked by the base itself at decode, against the state its instance holds."""
+    return get(base, **{k: v for k, v in base_params.items() if k != "state_sha256"})
+
+
+def _with_state(params: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]:
+    out = dict(params)
+    if given.get("state_sha256") is not None:
+        out["state_sha256"] = given["state_sha256"]
+    return out
+
+
+def _wrapper_prefixes(base_prefixes, anchor_specs) -> list[dict[str, Any]]:
+    """The base's prefixes as the wrapper's: the anchor stream, when there is one, leads, so each prefix needs one
+    stream more and its bits grow by the anchor's. The base's bound still holds: the anchor adds back exactly what the
+    base was given to subtract."""
+    lead = len(anchor_specs)
+    bits = 8 * sum(len(sp.data) for sp in anchor_specs)
+    return [{**p, "streams": p["streams"] + lead, "bits": p["bits"] + bits} for p in base_prefixes]
+
+
+def _codec_class(codec_id: str):
+    """The registered codec class of an id, or None."""
+    try:
+        return type(get(codec_id))
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def _take(params: dict[str, Any], name: str, default: Any) -> Any:
     return params.pop(name, default)
 
@@ -428,6 +458,23 @@ class _Wrapper(Codec):
     """Shared by the codecs that wrap a registered base codec: parameters, regions, base streams and the header."""
 
     supports_conservation = True
+    _base_instance: Codec | None = None  # a trained base the caller supplied (see ``with_base``)
+
+    @classmethod
+    def with_base(cls, base: Codec, **params: Any):
+        """A codec over an existing base instance, for a base that carries trained state (a learned codec): the
+        description records the base's parameters, state hash included, and decoding checks them against this base."""
+        params.pop("base", None)
+        params.pop("base_params", None)
+        codec = cls(base=base.id, base_params=base.params, **params)
+        codec._base_instance = base
+        return codec
+
+    def _base_codec(self, params: dict[str, Any]) -> Codec:
+        inst = self._base_instance
+        if inst is not None and inst.id == params["base"]:
+            return inst
+        return _make_base(params["base"], params["base_params"])
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -442,12 +489,12 @@ class _Wrapper(Codec):
             raise ValueError(f"unknown {cls.id} parameters {sorted(params)}")
         if not isinstance(base, str) or not isinstance(base_params, dict):
             raise ValueError("base must be a codec id and base_params a dict")
-        inst = get(base, **base_params)  # KeyError listing the available ids; ValueError on bad base parameters
+        inst = _make_base(base, base_params)  # KeyError listing the available ids; ValueError on bad base parameters
         if regions not in ("blocks", "leaves", "given"):
             raise ValueError(f"regions must be 'blocks', 'leaves' or 'given', got {regions!r}")
         out.update(
             base=base,
-            base_params=inst.params,
+            base_params=_with_state(inst.params, base_params),
             regions=regions,
             block=_int(block, "block", 1),
             delta=None if delta is None else _num(delta, "delta", lo=0.0),
@@ -481,7 +528,7 @@ class _Wrapper(Codec):
         return h
 
     @staticmethod
-    def _split_base(description: Description, domain: Domain, params, eps_base: float):
+    def _split_base(description: Description, domain: Domain, params, eps_base: float, prefixes=()):
         """Rebuild the base codec's description from the ``base.*`` streams of ours.
 
         Under ``anchor="means"`` the base coded the anchored residual: its header dtype and value range are the
@@ -508,6 +555,7 @@ class _Wrapper(Codec):
             value_max=value["max"],
             eps=eps_base,
             streams=specs,
+            prefixes=prefixes,
         )
         return Description(header, [(s.name, s.data) for s in specs])
 
@@ -623,7 +671,7 @@ class _Conserving(_Wrapper):
     def _encode_one(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
         plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
         xf = x.reshape(-1).astype(np.float64)
-        base = get(params["base"], **params["base_params"])
+        base = self._base_codec(params)
         anchor_specs: list[StreamSpec] = []
         edtype = x.dtype
         if params.get("anchor") == "means":
@@ -662,6 +710,7 @@ class _Conserving(_Wrapper):
             eps_rel=self._eps_rel(eps, eps_rel, value_range),
             conservation={"tau": tau, "regions": kind, "n_regions": plan.n_regions, "weights": _weights_kind(domain)},
             streams=specs,
+            prefixes=_wrapper_prefixes(base_desc.header["prefixes"], anchor_specs),
         )
         self._verify(desc, domain, x, plan, labels)
         return desc
@@ -708,7 +757,8 @@ class _Conserving(_Wrapper):
             )
 
     # decode ---------------------------------------------------------------------------------------------------
-    def _reconstruct(self, description: Description, domain: Domain, labels, perturb):
+    def _prepare(self, description: Description, domain: Domain, labels):
+        """(header, validated parameters, plan, dtype) of a description, or DescriptionError."""
         h = self._check_header(description, domain)
         try:
             raw = dict(h["codec"]["params"])
@@ -734,8 +784,17 @@ class _Conserving(_Wrapper):
                               params["regions"])
             if plan.n_regions != h["conservation"]["n_regions"]:
                 raise DescriptionError("the regions rebuilt from the domain differ in number from the description's")
+        except DescriptionError:
+            raise
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        return h, params, plan, dtype
+
+    def _reconstruct(self, description: Description, domain: Domain, labels, perturb):
+        h, params, plan, dtype = self._prepare(description, domain, labels)
+        try:
             data = dict(description.streams)
-            base = get(params["base"], **params["base_params"])
+            base = self._base_codec(params)
             base_desc = self._split_base(description, domain, params, plan.eps_q)
             v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
             edtype = dtype
@@ -985,8 +1044,42 @@ class CertifiedCodec(_Conserving):
     def _solve(self, plan, v0, box, mhat, perturb):
         return project(v0, plan.w, plan.labels, plan.n_regions, mhat, box, plan.k_func, plan.coords, perturb)
 
+    # prefixes -------------------------------------------------------------------------------------------------
+    def _prefix_context(self, description: Description, domain: Domain, labels=None):
+        """(base codec, the base's description with its prefixes, anchor field or None) for a prefix decode.
 
-def recovery_inputs(description: Description, domain: Domain, *, labels=None) -> dict[str, Any]:
+        The anchor stream, when the description has one, leads: the base's prefixes are the header's with one stream
+        less and the anchor's bits less. Only the streams up to the prefix are read by the base.
+        """
+        h, params, plan, _ = self._prepare(description, domain, labels)
+        anchored = params.get("anchor") == "means"
+        lead = 1 if anchored else 0
+        data = dict(description.streams)
+        abits = 8 * len(data["anchor"]) if anchored and "anchor" in data else 0
+        if anchored and "anchor" not in data:
+            raise DescriptionError("the anchor stream is missing")
+        prefixes = [{**p, "streams": p["streams"] - lead, "bits": p["bits"] - abits} for p in h["prefixes"]]
+        base = self._base_codec(params)
+        base_desc = self._split_base(description, domain, params, plan.eps_q, prefixes)
+        field = None
+        if anchored:
+            nb = _anchor_shape(domain, plan.kind, params["block"])
+            field = _anchor_field(_anchor_codes(decode_ints(data["anchor"], plan.n_regions), nb), plan.labels,
+                                  2.0 * plan.b)
+        return base, base_desc, field
+
+    def decode_prefix(self, description: Description, domain: Domain, level: int, *, labels=None) -> np.ndarray:
+        """The base's prediction from the leading streams of ``prefixes[level]`` (float64, field units, no residual,
+        no projection), plus the anchor field when the description is anchored. A base without prefixes refuses."""
+        base, base_desc, field = self._prefix_context(description, domain, labels)
+        y = np.asarray(base.decode_prefix(base_desc, domain, level), dtype=np.float64).reshape(-1)
+        if field is not None:
+            y = y + field
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return y.reshape(want)
+
+
+def recovery_inputs(description: Description, domain: Domain, *, labels=None, codec=None) -> dict[str, Any]:
     """The arrays of the product's recovery fixture: what the browser needs to reproduce the projection.
 
     Returns ``v0`` (float64, after refinement), ``box`` (float64 per value), ``weights`` (float64), ``labels`` (int32),
