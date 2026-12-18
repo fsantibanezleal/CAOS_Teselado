@@ -22,6 +22,7 @@ class LorenzoCodec(Codec):
     """
 
     id = "lorenzo"
+    bit_exact_decode = True
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
