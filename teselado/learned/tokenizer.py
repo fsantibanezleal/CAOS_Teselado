@@ -138,7 +138,7 @@ class _GridTokenizer(LearnedCodec):
         return decode_residual(self._predict(idx, domain, module, self.n_quantizers), streams, eps).astype(dtype)
 
     # training -----------------------------------------------------------------------------------------------------
-    def _prepare(self, fields, domain, lo, hi):
+    def _prepare(self, fields, domain, lo, hi, val_domains=None):
         H, W = domain.shape
         crop = (min(CROP, H), min(CROP, W))
         padded = [-(-n // self._params["downsample"]) * self._params["downsample"] for n in crop]

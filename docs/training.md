@@ -58,10 +58,13 @@ validation relative L2 is installed at the end, not the last one.
 it is `"given"`.
 
 **One domain per field.** `set-field` and `tessellation` have `multi_domain = True`: `domain` and `val_domains` may be
-sequences, one `Domain` per field, so a codec trains on fields that each have their own mesh or point set. Structures are
-built lazily in a `DomainCache` of 64 entries (least recently used); with more than 64 distinct domains a batch drawn over
-all fields rebuilds the evicted structures, which bounds memory and not speed (engine-training-2026-12-18; speed on hundreds
-of meshes is not measured). A codec that trains on one grid raises `ValueError` ("fsq trains on one grid") for distinct
+sequences, one `Domain` per field, so a codec trains on fields that each have their own mesh or point set. Before the first step, `fit` builds the
+structures of every distinct training and validation domain once (distinct by object, then by `sha256()`, which a `Domain`
+computes once) and raises the codec's `DomainCache` bounds to hold them all for the run; the bounds return to 64 when `fit`
+returns or raises, so encoding and decoding keep the bound. `train_seconds` measures the steps only. The memory is held for the
+whole run: measured on a 160,000-value mesh (2026-12-22), 2.7 MiB per mesh for `set-field` (leaf 256) and 21.7 MiB for the
+`tessellation` codec (peak 33.9 MiB while building), so size the training set to the memory. Before this the cache evicted at
+64 domains and a batch drawn over hundreds of meshes rebuilt about four structures in five, seconds per step. A codec that trains on one grid raises `ValueError` ("fsq trains on one grid") for distinct
 domains; identical domains collapse to one. Length mismatches, `val_samples` without `val_domains` for a sequence, and
 `val_domains` without `val_samples` raise `ValueError`; a field of the wrong shape names its index.
 

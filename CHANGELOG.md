@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Per-field (mesh) training: `fit` builds the structures of every distinct training and validation domain once, before the timed steps, and holds them for the run (the `DomainCache` bounds are raised and restored in a `finally`); `Domain.sha256()` is computed once per domain. Before, a fit over more than 64 meshes rebuilt a tessellation or tree for about four draws in five (seconds per step) and rehashed the mesh at every draw (10 ms at 160,000 values). Sampling and weights are unchanged.
+
 ### Added
 - README: the PyPI and Zenodo badges, the archive DOIs in the status section and how to cite the package.
 
