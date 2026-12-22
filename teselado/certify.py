@@ -21,6 +21,12 @@ With ``functionals=3`` the constraints are the integral and the two first moment
 the tolerance ``tau' L_k`` with ``L_k = sqrt(sum_i w_i ((x_i - xbar)**2 + (y_i - ybar)**2) / W_k)`` the weighted
 radius of region k (1 when the region is a single point), and are quantized with step ``2 tau' L_k``.
 
+With ``offsets=K`` (a base that quantizes values on a uniform grid, ``Codec.value_grid``) every region takes the
+grid offset ``j_k * 2 eps_q / K`` among K that makes the base's weighted region-mean rounding error smallest, the base
+codes the field minus that piecewise-constant shift, and the decoder adds it back; ``j_k`` is transmitted
+(``offsets`` stream, log2 K bits a region at most before entropy coding). The base error is unchanged, so the
+bound holds as before, and the region-mean error that decides whether a region needs refinement is cut.
+
 With ``anchor="means"`` the description first carries the region means quantized with step ``2 b``; the base codec
 then codes the field minus that piecewise-constant anchor, so the description no longer pays for the base codec's
 frozen errors on a near-constant background. ``anchor="auto"`` keeps whichever of ``"none"`` and ``"means"`` is smaller.
@@ -41,7 +47,9 @@ from teselado.tree import KdTree
 
 _EPS64 = 2.220446049250313e-16
 _WEIGHTS_KIND = {"grid": "cell-volume", "latlon": "cos-latitude", "mesh2d": "lumped-area", "pointcloud": "given"}
-AUTO_BETAS = (0.02, 0.035, 0.05, 0.08)  # the box shares the encoder tries when beta is "auto"
+AUTO_BETAS = (0.02, 0.035, 0.05, 0.08, 0.12, 0.16)  # the box shares the encoder tries when beta is "auto"
+OFFSET_COUNTS = (1, 2, 4, 8, 16, 32)  # the grid offsets a region can take (K = 1: none)
+AUTO_OFFSETS = (1, 16)  # what ``offsets="auto"`` tries on a base that quantizes on a value grid
 MAX_LEVEL = 3  # refinement levels 1..3; level 4 in the ``refine`` stream marks a region stored exactly
 EXACT = MAX_LEVEL + 1
 
@@ -413,6 +421,47 @@ class _AnchorRefused(ValueError):
     """The mean anchor cannot be built for this input (``anchor="auto"`` then skips it)."""
 
 
+class _OffsetsRefused(_AnchorRefused):
+    """The base cannot code the offset-shifted field (``offsets="auto"`` then skips the shifted trial)."""
+
+
+def _offset_table(step: float, k: int) -> np.ndarray:
+    """The K grid offsets ``j * step / K`` of a base whose value grid has the spacing ``step`` (float64)."""
+    return np.arange(k, dtype=np.float64) * step / k
+
+
+def _choose_offsets(
+    x1: np.ndarray, w: np.ndarray, labels: np.ndarray, n_regions: int, step: float, k: int
+) -> np.ndarray:
+    """Per region the index ``j`` (0..K-1) of the grid offset with the smallest weighted region-mean rounding error.
+
+    The base reconstructs ``step * rint((x1 - o_j) / step) + o_j`` on the field shifted by ``o_j``; its error there is
+    ``e_j`` and the region's mean error ``E[k, j] = sum_{i in k} w_i e_j[i]``. The smallest ``|E|`` wins, the smallest
+    ``j`` on a tie.
+    """
+    table = _offset_table(step, k)
+    err = np.empty((n_regions, k), dtype=np.float64)
+    for j in range(k):
+        e = step * np.rint((x1 - table[j]) / step) + table[j] - x1
+        err[:, j] = np.bincount(labels, weights=w * e, minlength=n_regions)
+    return np.argmin(np.abs(err), axis=1).astype(np.int64)
+
+
+def _offset_field(j: np.ndarray, labels: np.ndarray, step: float, k: int) -> np.ndarray:
+    """The piecewise-constant offset ``o_{j_k}`` of every value, in float64."""
+    return _offset_table(step, k)[j][labels]
+
+
+def _add_back(dec: np.ndarray, anchor: np.ndarray | None, offset: np.ndarray | None) -> np.ndarray:
+    """The base reconstruction plus the offset field, then plus the anchor field (one expression for both sides)."""
+    v = dec
+    if offset is not None:
+        v = offset + v
+    if anchor is not None:
+        v = anchor + v
+    return v
+
+
 def _anchor_shape(domain: Domain, kind: str, block: int) -> tuple[int, ...] | None:
     """The block-grid shape (1D to 3D) when the regions are the C-order blocks of a grid, else None."""
     if kind == "blocks" and domain.kind in ("grid", "latlon") and 1 <= len(domain.shape) <= 3:
@@ -531,8 +580,8 @@ class _Wrapper(Codec):
     def _split_base(description: Description, domain: Domain, params, eps_base: float, prefixes=()):
         """Rebuild the base codec's description from the ``base.*`` streams of ours.
 
-        Under ``anchor="means"`` the base coded the anchored residual: its header dtype and value range are the
-        ``anchor_base`` record of the codec params, not the outer header's."""
+        Under ``anchor="means"`` or ``offsets`` above 1 the base coded the shifted residual: its header dtype and value
+        range are the ``anchor_base`` record of the codec params, not the outer header's."""
         h = description.header
         data = dict(description.streams)
         specs = [
@@ -542,9 +591,10 @@ class _Wrapper(Codec):
         ]
         if not specs:
             raise DescriptionError("the description holds no base streams")
-        ab = params.get("anchor_base") if params.get("anchor") == "means" else None
-        if params.get("anchor") == "means" and ab is None:
-            raise DescriptionError("the description does not record the anchor's base header (anchor_base)")
+        shifted = params.get("anchor") == "means" or int(params.get("offsets", 1)) > 1
+        ab = params.get("anchor_base") if shifted else None
+        if shifted and ab is None:
+            raise DescriptionError("the description does not record the shifted base's header (anchor_base)")
         value = ab if ab is not None else h["value"]
         header = make_header(
             codec_id=params["base"],
@@ -596,6 +646,7 @@ class _Conserving(_Wrapper):
     _boxed = False
     _refines = False
     _anchors = False  # True where the codec carries the ``anchor`` parameter
+    _offsetted = False  # True where the codec carries the ``offsets`` parameter
 
     @classmethod
     def _validate_own(cls, params):
@@ -648,24 +699,36 @@ class _Conserving(_Wrapper):
         betas = AUTO_BETAS if params.get("beta") == "auto" else [params.get("beta")]
         auto_anchor = params.get("anchor") == "auto"
         anchors = ("none", "means") if auto_anchor else [params.get("anchor")]
+        auto_offsets = params.get("offsets") == "auto"
+        if auto_offsets:
+            offsets = AUTO_OFFSETS if self._base_codec(params).value_grid else (1,)
+        else:
+            offsets = [params.get("offsets")]
         best = None
         for beta in betas:  # "auto": the encoder keeps the trial with the fewest payload bits; a tie keeps the first
             for anchor in anchors:
-                trial = dict(params)
-                if beta is not None:
-                    trial["beta"] = beta
-                if anchor is not None:
-                    trial["anchor"] = anchor
-                try:
-                    desc = self._encode_one(
-                        x, domain, eps, tau, trial, vmin, vmax, eps_rel, value_range, labels, kind
-                    )
-                except _AnchorRefused:
-                    if not auto_anchor:
-                        raise
-                    continue
-                if best is None or desc.payload_bits < best.payload_bits:
-                    best = desc
+                for k in offsets:  # K = 1 first, so a tie keeps the description the release before offsets wrote
+                    trial = dict(params)
+                    if beta is not None:
+                        trial["beta"] = beta
+                    if anchor is not None:
+                        trial["anchor"] = anchor
+                    if k is not None:
+                        trial["offsets"] = k
+                    try:
+                        desc = self._encode_one(
+                            x, domain, eps, tau, trial, vmin, vmax, eps_rel, value_range, labels, kind
+                        )
+                    except _OffsetsRefused:
+                        if not auto_offsets:
+                            raise
+                        continue
+                    except _AnchorRefused:
+                        if not auto_anchor:
+                            raise
+                        continue
+                    if best is None or desc.payload_bits < best.payload_bits:
+                        best = desc
         return best
 
     def _encode_one(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
@@ -673,17 +736,27 @@ class _Conserving(_Wrapper):
         xf = x.reshape(-1).astype(np.float64)
         base = self._base_codec(params)
         anchor_specs: list[StreamSpec] = []
+        offset_specs: list[StreamSpec] = []
         edtype = x.dtype
+        m = off = None  # the anchor field and the offset field, when the description has them
         if params.get("anchor") == "means":
             m, anchor_specs = self._anchor(plan, params, xf, domain)
+        k_off = int(params.get("offsets", 1))
+        if k_off > 1:
+            off, offset_specs = self._offsets(plan, xf if m is None else xf - m, k_off)
+        if m is not None or off is not None:
+            shifted = xf if m is None else xf - m
+            if off is not None:
+                shifted = shifted - off
             try:
-                base_desc = base.encode((xf - m).reshape(x.shape), domain, plan.eps_q)
+                base_desc = base.encode(shifted.reshape(x.shape), domain, plan.eps_q)
             except ValueError as exc:
-                raise _AnchorRefused(f"the base codec {params['base']!r} refuses float64 input: {exc}") from exc
+                refused = _AnchorRefused if m is not None else _OffsetsRefused
+                raise refused(f"the base codec {params['base']!r} refuses float64 input: {exc}") from exc
             hv = base_desc.header["value"]
             params["anchor_base"] = {"dtype": hv["dtype"], "min": hv["min"], "max": hv["max"]}
             edtype = np.dtype(hv["dtype"])
-            v0b = m + base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+            v0b = _add_back(base.decode(base_desc, domain).reshape(-1).astype(np.float64), m, off)
         else:
             base_desc = base.encode(x, domain, plan.eps_q)
             v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
@@ -694,7 +767,7 @@ class _Conserving(_Wrapper):
         mhat = q * plan.steps
         mode = params["target_prediction"]
         pred = _check_codes(plan.moments(v0b), plan.steps) if mode == "base" else None
-        specs = anchor_specs + self._join_base(base_desc) + [_pack_targets(q, pred, mode)]
+        specs = anchor_specs + offset_specs + self._join_base(base_desc) + [_pack_targets(q, pred, mode)]
         if self._refines:
             v0, box, refine_specs, n_exact = self._refine(plan, xf, v0b, box, mhat)
             specs += refine_specs
@@ -710,7 +783,7 @@ class _Conserving(_Wrapper):
             eps_rel=self._eps_rel(eps, eps_rel, value_range),
             conservation={"tau": tau, "regions": kind, "n_regions": plan.n_regions, "weights": _weights_kind(domain)},
             streams=specs,
-            prefixes=_wrapper_prefixes(base_desc.header["prefixes"], anchor_specs),
+            prefixes=_wrapper_prefixes(base_desc.header["prefixes"], anchor_specs + offset_specs),
         )
         self._verify(desc, domain, x, plan, labels)
         return desc
@@ -730,6 +803,15 @@ class _Conserving(_Wrapper):
         nb = _anchor_shape(domain, plan.kind, params["block"])
         spec = StreamSpec("anchor", "side", "ans-static", int(a.size), encode_ints(_anchor_symbols(a, nb)))
         return _anchor_field(a, plan.labels, step), [spec]
+
+    @staticmethod
+    def _offsets(plan, x1, k):
+        """(offset field, [offsets stream]) of the encoder: the grid offset of every region chosen on ``x1``, the field
+        after the anchor, with the base's grid spacing ``2 eps_q``; the stream holds the K-ary index of every region."""
+        step = 2.0 * plan.eps_q
+        j = _choose_offsets(x1, plan.w, plan.labels, plan.n_regions, step, k)
+        spec = StreamSpec("offsets", "side", "ans-static", int(j.size), encode_ints(j))
+        return _offset_field(j, plan.labels, step, k), [spec]
 
     def _verify(self, desc, domain, x, plan, labels):
         y = self.decode(desc, domain, labels=labels).reshape(-1).astype(np.float64)
@@ -764,6 +846,8 @@ class _Conserving(_Wrapper):
             raw = dict(h["codec"]["params"])
             if self._anchors:
                 raw.setdefault("anchor", "none")  # descriptions written before the anchor existed
+            if self._offsetted:
+                raw.setdefault("offsets", 1)  # descriptions written before the offsets existed
             params = type(self)._validate_params(raw)
         except ValueError as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
@@ -777,6 +861,8 @@ class _Conserving(_Wrapper):
                 raise DescriptionError("the description does not record the box share beta the encoder chose")
             if params.get("anchor") == "auto":
                 raise DescriptionError("the description does not record the anchor the encoder chose")
+            if params.get("offsets") == "auto":
+                raise DescriptionError("the description does not record the offsets the encoder chose")
             dtype = np.dtype(h["value"]["dtype"])
             eps = float(h["bound"]["eps"])
             tau = float(h["conservation"]["tau"])
@@ -798,12 +884,18 @@ class _Conserving(_Wrapper):
             base_desc = self._split_base(description, domain, params, plan.eps_q)
             v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
             edtype = dtype
+            m = off = None
             if params.get("anchor") == "means":
                 if "anchor" not in data:
                     raise DescriptionError("the anchor stream is missing")
                 nb = _anchor_shape(domain, plan.kind, params["block"])
                 a = _anchor_codes(decode_ints(data["anchor"], plan.n_regions), nb)
-                v0b = _anchor_field(a, plan.labels, 2.0 * plan.b) + v0b
+                m = _anchor_field(a, plan.labels, 2.0 * plan.b)
+            k_off = int(params.get("offsets", 1))
+            if k_off > 1:
+                off = self._decode_offsets(plan, data, k_off)
+            if m is not None or off is not None:
+                v0b = _add_back(v0b, m, off)
                 edtype = np.dtype(params["anchor_base"]["dtype"])
             if "base.escapes" not in data:
                 raise DescriptionError("the base.escapes stream is missing")
@@ -832,6 +924,16 @@ class _Conserving(_Wrapper):
             raise DescriptionError(f"cannot decode the streams: {exc}") from exc
         return {"plan": plan, "v0": v0, "box": box, "targets": mhat, "v": v, "lam": lam, "iterations": iters}
 
+    @staticmethod
+    def _decode_offsets(plan, data, k):
+        """The offset field of the ``offsets`` stream, or DescriptionError."""
+        if "offsets" not in data:
+            raise DescriptionError("the offsets stream is missing")
+        j = decode_ints(data["offsets"], plan.n_regions)
+        if j.size and (j.min() < 0 or j.max() >= k):
+            raise DescriptionError(f"an offsets symbol lies outside 0..{k - 1}")
+        return _offset_field(j, plan.labels, 2.0 * plan.eps_q, k)
+
     def _apply_refinement(self, plan, data, counts, v0b, box):
         return v0b, box
 
@@ -849,12 +951,17 @@ class CertifiedCodec(_Conserving):
     """``certified``: any base codec, plus a decoder-platform-independent pointwise bound and region integrals.
 
     Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``beta`` (default ``"auto"``: the encoder tries
-    0.02, 0.035, 0.05 and 0.08 and keeps the smallest description; a number fixes it) the share of eps left to the
-    projection; ``anchor`` (default ``"auto"``): ``"none"`` codes the field with the base codec, ``"means"`` first
-    transmits the region means quantized at step ``2 beta eps`` and has the base code the field minus that
+    0.02, 0.035, 0.05, 0.08, 0.12 and 0.16 and keeps the smallest description; a number fixes it) the share of eps left
+    to the projection; ``anchor`` (default ``"auto"``): ``"none"`` codes the field with the base codec, ``"means"``
+    first transmits the region means quantized at step ``2 beta eps`` and has the base code the field minus that
     piecewise-constant anchor (in float64; the codec params then record ``anchor_base``, the base header's dtype and
     value range), ``"auto"`` tries both for every beta and keeps the fewest payload bits, a tie keeping ``"none"``;
-    the decoder refuses ``"auto"`` and reads a description without ``anchor`` as ``"none"``; ``regions`` (``blocks``,
+    the decoder refuses ``"auto"`` and reads a description without ``anchor`` as ``"none"``; ``offsets`` (default
+    ``"auto"``; 1, 2, 4, 8, 16 or 32): the number of grid offsets a region chooses among when the base codec quantizes
+    on a value grid (``Codec.value_grid``), 1 being none; ``"auto"`` tries 1 and 16 on such a base (inside every beta
+    and anchor trial, 1 first so a tie keeps the description of the release before the offsets) and 1 on any other, an
+    explicit K above 1 on any other base raises ValueError; the decoder refuses ``"auto"`` and reads a description
+    without ``offsets`` as 1; ``regions`` (``blocks``,
     ``leaves`` or ``given``) and ``block`` (16); ``functionals`` (1 or 3); ``target_prediction`` (``base`` when the
     base codec class has ``bit_exact_decode = True``, else ``neighbors``);
     ``delta`` the decoder tolerance (default ``min(1e-6 * value_range, 1e-3 * eps)``).
@@ -863,6 +970,7 @@ class CertifiedCodec(_Conserving):
 
     The description's streams, in order, are ``anchor`` (only with ``anchor="means"``: the anchor codes minus the
     Lorenzo prediction over the block grid, or minus the previous region when the regions are not grid blocks),
+    ``offsets`` (only with ``offsets`` above 1: the index of every region's grid offset, ``ans-static``),
     ``base.<name>`` (every stream of the base description), ``targets`` (the quantized functionals, coded against the
     base reconstruction or as differences along the regions), ``refine`` (one level per region, 0..3 refinement and 4
     for a region stored exactly), ``refine.positions`` (the gaps between the refined values of a region) and
@@ -873,10 +981,15 @@ class CertifiedCodec(_Conserving):
     _boxed = True
     _refines = True
     _anchors = True
+    _offsetted = True
 
     @classmethod
     def _validate_conserving(cls, params):
         beta = _take(params, "beta", "auto")
+        offsets = _take(params, "offsets", "auto")
+        if offsets != "auto" and (isinstance(offsets, bool) or not isinstance(offsets, (int, np.integer))
+                                  or offsets not in OFFSET_COUNTS):
+            raise ValueError(f"offsets must be 'auto' or one of {OFFSET_COUNTS}, got {offsets!r}")
         exact = _take(params, "exact_regions", None)
         anchor = _take(params, "anchor", "auto")
         anchor_base = _take(params, "anchor_base", None)
@@ -889,6 +1002,7 @@ class CertifiedCodec(_Conserving):
         if exact is not None:
             out["exact_regions"] = _int(exact, "exact_regions", 0)
         out["anchor"] = anchor
+        out["offsets"] = offsets if offsets == "auto" else int(offsets)
         if anchor_base is not None:
             ok = isinstance(anchor_base, dict) and set(anchor_base) == {"dtype", "min", "max"}
             if not ok or not isinstance(anchor_base["dtype"], str):
@@ -899,6 +1013,15 @@ class CertifiedCodec(_Conserving):
                 "max": _num(anchor_base["max"], "anchor_base max"),
             }
         return out
+
+    @classmethod
+    def _finish_params(cls, out, base_inst):
+        super()._finish_params(out, base_inst)
+        if out["offsets"] not in ("auto", 1) and not base_inst.value_grid:
+            raise ValueError(
+                f"offsets={out['offsets']} needs a base codec that quantizes on a value grid; {out['base']!r} does not "
+                "(offsets='auto' then uses none)"
+            )
 
     # encoder side: refinement -----------------------------------------------------------------------------------
     def _accepted(self, plan, v0, box, mhat, mom_true):
@@ -1080,26 +1203,32 @@ class CertifiedCodec(_Conserving):
 
     # prefixes -------------------------------------------------------------------------------------------------
     def _prefix_context(self, description: Description, domain: Domain, labels=None):
-        """(base codec, the base's description with its prefixes, anchor field or None) for a prefix decode.
+        """(base codec, the base's description with its prefixes, anchor and offset field or None) for a prefix decode.
 
-        The anchor stream, when the description has one, leads: the base's prefixes are the header's with one stream
-        less and the anchor's bits less. Only the streams up to the prefix are read by the base.
+        The anchor and offsets streams, when the description has them, lead: the base's prefixes are the header's with
+        those streams less and their bits less. Only the streams up to the prefix are read by the base.
         """
         h, params, plan, _ = self._prepare(description, domain, labels)
         anchored = params.get("anchor") == "means"
-        lead = 1 if anchored else 0
+        k_off = int(params.get("offsets", 1))
         data = dict(description.streams)
-        abits = 8 * len(data["anchor"]) if anchored and "anchor" in data else 0
-        if anchored and "anchor" not in data:
-            raise DescriptionError("the anchor stream is missing")
+        lead_names = (["anchor"] if anchored else []) + (["offsets"] if k_off > 1 else [])
+        for name in lead_names:
+            if name not in data:
+                raise DescriptionError(f"the {name} stream is missing")
+        lead = len(lead_names)
+        abits = 8 * sum(len(data[n]) for n in lead_names)
         prefixes = [{**p, "streams": p["streams"] - lead, "bits": p["bits"] - abits} for p in h["prefixes"]]
         base = self._base_codec(params)
         base_desc = self._split_base(description, domain, params, plan.eps_q, prefixes)
-        field = None
+        m = off = None
         if anchored:
             nb = _anchor_shape(domain, plan.kind, params["block"])
-            field = _anchor_field(_anchor_codes(decode_ints(data["anchor"], plan.n_regions), nb), plan.labels,
-                                  2.0 * plan.b)
+            m = _anchor_field(_anchor_codes(decode_ints(data["anchor"], plan.n_regions), nb), plan.labels,
+                              2.0 * plan.b)
+        if k_off > 1:
+            off = self._decode_offsets(plan, data, k_off)
+        field = None if m is None and off is None else _add_back(np.zeros(plan.labels.size), m, off)
         return base, base_desc, field
 
     def decode_prefix(self, description: Description, domain: Domain, level: int, *, labels=None) -> np.ndarray:

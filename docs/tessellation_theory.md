@@ -83,8 +83,50 @@ search on a quad 64 x 64 tree and a k-d tree of 4096 points). It is the generali
 runs twice: model 0 counts every candidate node at every allowed level; model 1 counts the streams of the first pruning;
 the second pruning gives the tessellation that is coded. `iterations` (default 2) sets this.
 
+**What the pruning minimizes, and the guard.** The pruning is exact for the estimate (3) under the models of the iteration, not for
+the coded bits: the streams are coded with their own static tables, whose cost and the tree flags differ from the
+add-one estimate, and the models are fitted to the first pruning. A fixed tree has no decision node, no tree flag and
+one patch scale, so on a field with one localized feature (a narrow bump on a flat background) the estimate can favour a
+tessellation that codes more bits than the single patch of 64 does. The parameter `tree_guard` (default true) removes
+the gap by construction. With `adapt_tree`, `encode` also codes the field with each fixed tree of the patch range
+$\mathcal S = \{p_{\min}, 2p_{\min}, \dots, p_{\max}\}$ on grids and latitude-longitude grids, and
+$\{l_{\min}, 2 l_{\min}, \dots\}$ up to $l_{\max}$, with $l_{\max}$ itself when the doubling skips it, on meshes and point
+clouds, and returns the description with the fewest payload bits. Each fixed candidate is what the codec of the same
+weights with `adapt_tree=False` and `fixed_patch=s` writes: its own candidate tree, per-node pass, level choice and
+header. A tie keeps the pruned tree, then the smaller patch.
+
+*Claim.* Let $B(d)$ be the payload bits of a description $d$ and $d_s$ the description of the fixed codec with patch $s$.
+The guarded description $d^\star$ satisfies $B(d^\star) = \min\big(B(d_{\rm pruned}), \min_{s \in \mathcal S} B(d_s)\big)$, so
+$B(d^\star) \le B(d_s)$ for every $s \in \mathcal S$ and $B(d^\star) \le B(d_{\rm pruned})$. *Proof by construction.* The
+candidate set contains $d_{\rm pruned}$ and every $d_s$, each produced by the code path the standalone codec runs, and
+the encoder returns an element of the set of least $B$; a minimum over a finite set is at most each of its elements. The
+kept $d_s$ is the very object the fixed codec returns, so it is byte-identical to it, decodes within the bound and carries
+the prefix bounds of that codec. The claim is about the fixed trees of the range only, not about every tessellation:
+the pruned tree is still the minimum of the estimate over all tessellations of the candidate tree. A header written with
+a kept fixed tree states `adapt_tree: false` and its `fixed_patch`, which the decoder reads; a header without
+`tree_guard` decodes as before, and `tree_guard=false` writes the header and the bytes of the releases before the guard.
+
+*Cost.* The encoder runs the pass of Section 5 over the candidate nodes of $1 + |\mathcal S|$ trees instead of one (five
+trees on a grid with $p_{\min}=8$, $p_{\max}=64$, six on a mesh with $l_{\min}=64$, $l_{\max}=1024$); the decoder is
+unchanged. Where the encode time matters, `tree_guard=False` restores the single pass. On the untrained fixture codec at
+$64 \times 64$ (eps $10^{-2}$ and $10^{-3}$ of the range, `tests/learned/test_tree_guard.py`) the payload bits are:
+
+| Field | eps | Pruned | Fixed 8, 16, 32, 64 | Guarded (kept) |
+|---|---|---|---|---|
+| Localized bump | 1e-2 | 5288 | 4944, 5008, 5576, 2736 | 2736 (fixed 64) |
+| Localized bump | 1e-3 | 8528 | 8592, 8320, 7320, 4216 | 4216 (fixed 64) |
+| Smooth one-scale | 1e-2 | 21840 | 21816, 24904, 27680, 28824 | 21816 (fixed 8) |
+| Smooth one-scale | 1e-3 | 39856 | 39832, 46176, 51984, 54448 | 39832 (fixed 8) |
+| Two scales | 1e-2 | 20952 | 21440, 22848, 23208, 23048 | 20952 (pruned) |
+| Two scales | 1e-3 | 41160 | 41208, 42072, 41824, 41288 | 41160 (pruned) |
+
+In the certified recovery (`tesela`) the base encode goes through the guard, and the header's `base_params` records the
+kept fixed tree so that the decoder rebuilds the base with it. The record of `encode_with_record` gains the key `guard`
+(`kept`, `patch`, and the `candidates` with their payload bits); the other fields describe the pruned candidate, while
+`actual_bits` and `actual_by_stream` are those of the description returned.
+
 **Ablations** are encode-time switches: `adapt_tree=False` with `fixed_patch` (a fixed tiling), `adapt_levels=False` with
-`fixed_levels` (a fixed number of stages per patch). They are not part of the network state.
+`fixed_levels` (a fixed number of stages per patch). They, and `tree_guard`, are not part of the network state.
 
 ## 7. Certified prefixes
 

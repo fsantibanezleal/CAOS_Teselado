@@ -71,6 +71,20 @@ def _pow2(v: int, name: str) -> int:
     return int(v)
 
 
+def fixed_patch_sizes(lo: int, hi: int) -> list[int]:
+    """The patch sizes of the fixed trees of a codec's range: ``lo``, ``2 lo``, ... while at most ``hi``, and ``hi``
+    itself when the doubling skips it (a grid range is powers of two, so it never does there)."""
+    lo, hi = int(lo), int(hi)
+    if lo < 1 or hi < lo:
+        raise ValueError(f"the patch range must satisfy 1 <= lo <= hi, got {lo}, {hi}")
+    out = [lo]
+    while out[-1] * 2 <= hi:
+        out.append(out[-1] * 2)
+    if out[-1] != hi:
+        out.append(hi)
+    return out
+
+
 class CandidateTree:
     """The candidate tree of a domain: nodes in pre-order (a node's id is its pre-order index; children come after it).
 

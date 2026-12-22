@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.01.002] - 2026-12-22
+
+Published to PyPI as `teselado` 0.1.2.
+
+### Added
+- Region grid offsets of the certified recovery: `Codec.value_grid` (True for `lorenzo`) and the `offsets` parameter of `certified` (1, 2, 4, 8, 16, 32 or `"auto"`, default `"auto"`). For a base that quantizes values on a uniform grid every region takes the grid offset (among K) that makes the base's weighted region-mean error smallest, so the region fits the box without refinement; the indices travel in the new `offsets` stream (after `anchor`, before the base streams) and the header records `offsets`. `"auto"` tries 1 and 16 inside every box-share and anchor trial (1 first, so a tie keeps the old choice); an explicit value above 1 on a base without a value grid raises `ValueError`. A header without `offsets` decodes as 1: descriptions of 0.01.001 decode unchanged. On the product's turbulent radiative layer fields (12 held-out fields) the rate as a multiple of plain Lorenzo's at relative bounds 1e-2, 1e-3, 1e-4 is 1.073, 1.044, 1.027 (1.480, 1.184, 1.094 with 0.01.001 on the same fields).
+- `teselado.training_abi`: `TRAINING_ABI = 1` and `TRAINING_ABI_SINCE = "0.1.1"`, the fingerprint of what `fit` trains and how a checkpoint loads, with a test that pins the sources under `teselado/learned/`; models trained by 0.01.001 stay valid.
+- The tree guard of the `tessellation` codec: the parameter `tree_guard` (bool, default true). With `adapt_tree` the encoder also codes the field with every fixed tree of its patch range (`p_min` to `p_max` on grids, `l_min` to `l_max` on meshes and point clouds) and returns the description with the fewest payload bits (a tie keeps the pruned tree, then the smaller patch), so a description codes at most the payload bits of every fixed tree of the range. A kept fixed tree is byte-identical to the fixed codec's description (header `adapt_tree: false` and its `fixed_patch`); `tree_guard=false` or `adapt_tree=false` writes the bytes of 0.01.001; a header without `tree_guard` decodes as before. `encode_with_record` gains the key `guard` (kept tree, patch and every candidate's payload bits). The certified recovery (`tesela`) routes its base encode through the guard and records the kept tree in the header's `base_params`. On the untrained fixture codec at 64 x 64 a localized bump codes 2736 payload bits against 5288 pruned at eps 1e-2 (4216 against 8528 at 1e-3); on 12 held-out turbulent radiative layer fields with the trained tessellation the pruned tree is kept at relative bounds 1e-2, 1e-3 and 1e-4, and the median encode takes 1.9 to 2.0 times as long. Encode runs the candidate passes of five trees on a grid instead of one: pass `tree_guard=False` for the single pass. `teselado.tessellate.fixed_patch_sizes` gives the sizes. The training fingerprint pin of `learned/tessellation.py` is updated; `TRAINING_ABI` is unchanged (encode-only).
+
+### Changed
+- `beta="auto"` tries 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16 (was up to 0.08). The default of `offsets` is `"auto"`, so default descriptions of a value-grid base can carry the `offsets` stream and differ in bytes from 0.01.001's; pass `offsets=1` for the old structure. With `base` not on a value grid the header gains `"offsets": 1` only.
+
 ## [0.01.001] - 2026-12-22
 
 Published to PyPI as `teselado` 0.1.1.

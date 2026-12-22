@@ -119,6 +119,15 @@ anything (`ValueError` naming both values), loads with `weights_only=True`, buil
 weights and checks that the loaded state hashes to the recorded `state_sha256`. A checkpoint is therefore verified twice: the
 file by its hash, the state by its own.
 
+## The training fingerprint
+
+`teselado.training_abi` (core, no torch) defines `TRAINING_ABI` (an integer) and `TRAINING_ABI_SINCE` (the release that set
+it, `"0.1.1"`): models trained by any release from `TRAINING_ABI_SINCE` on, while `TRAINING_ABI` is unchanged, are the same
+models, so a consumer compares the fingerprint, not the engine version, to decide that a trained model is stale. A test
+(`tests/learned/test_training_abi.py`) pins the hash of every module under `teselado/learned/`: when one changes it fails and
+says to bump `TRAINING_ABI` (and set `TRAINING_ABI_SINCE` to the next release) if what `fit` trains or how a checkpoint loads
+changed, and otherwise only to update the pin. A release that changes only the certified recovery (0.01.002) leaves it at 1.
+
 ## Platform keys of pinned hashes
 
 A byte or state hash of a learned codec depends on how torch rounds on the machine. The tests that pin one (the byte pin of
