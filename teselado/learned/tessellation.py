@@ -196,7 +196,9 @@ class TessellationCodec(LearnedCodec):
     Parameters: ``width`` (128) and ``siren_width`` (64) of the network, ``n_quantizers`` (4), ``fsq_levels``
     (8, 8, 8, 5, 5, 5); the candidate trees ``p_max`` (64) and ``p_min`` (8) on grids and latitude-longitude grids,
     ``l_max`` (1024) and ``l_min`` (64) on meshes and point clouds; the ablation switches ``adapt_tree`` and
-    ``adapt_levels`` (True) with ``fixed_patch`` and ``fixed_levels``; ``iterations`` (2) of the pruning.
+    ``adapt_levels`` (True) with ``fixed_patch`` and ``fixed_levels``; ``iterations`` (2) of the pruning; ``tree_guard``
+    (True): with ``adapt_tree`` the encoder also codes the field with every fixed tree of the patch range and keeps the
+    description with the fewest payload bits (see :meth:`encode`).
     ``architecture`` and the ``state_sha256`` of a description are records. The switches are encode-time choices: they
     are not part of the state.
     """
@@ -210,6 +212,7 @@ class TessellationCodec(LearnedCodec):
         self._perturb: Callable[[np.ndarray], np.ndarray] | None = None  # test hook: noise on the network output
         self._pending: dict[str, Any] | None = None
         self._last_record: dict[str, Any] | None = None
+        self._wrapper_params: dict[str, Any] | None = None  # the params of a certified encode that wraps this base
         self._val_track: dict[str, Any] = {"rel": math.inf, "per": None}
         self._trees = DomainCache()  # candidate trees, points and training contexts: 64 domains at most each
         self._pts = DomainCache()
@@ -240,6 +243,7 @@ class TessellationCodec(LearnedCodec):
             "l_max": check_patch_param(params, "l_max", 1024, 2, 65536),
             "l_min": check_patch_param(params, "l_min", 64, 1, 65536),
             "adapt_tree": _check_param_bool(params, "adapt_tree", True),
+            "tree_guard": _check_param_bool(params, "tree_guard", True),
             "adapt_levels": _check_param_bool(params, "adapt_levels", True),
             "fixed_patch": _check_opt_int(params, "fixed_patch", 2, 65536),
             "fixed_levels": _check_opt_int(params, "fixed_levels", 0, 8),
@@ -493,7 +497,8 @@ class TessellationCodec(LearnedCodec):
             "iterations": its,
         }
 
-    def encode(self, values, domain: Domain, eps: float, **kwargs: Any) -> Description:
+    def _encode_one_tree(self, values, domain: Domain, eps: float, **kwargs: Any) -> Description:
+        """The description of this codec's own tree choice (the pruned tree, or the fixed tree), without the guard."""
         self._pending = None
         desc = super().encode(values, domain, eps, **kwargs)
         pend, self._pending = self._pending, None
@@ -504,17 +509,62 @@ class TessellationCodec(LearnedCodec):
         drop = ("l_max", "l_min") if domain.shape is not None else ("p_max", "p_min")
         for k in drop:
             prm.pop(k, None)
+        if not prm.get("tree_guard", True):
+            prm.pop("tree_guard")  # a codec without the guard writes the header of the releases before it
         prm["prefix_delta"] = float(pend["delta"])
         desc.validate()
         rec = pend["record"]
+        self._set_actual(rec, desc)
+        self._last_record = rec
+        return desc
+
+    @staticmethod
+    def _set_actual(rec: dict[str, Any], desc: Description) -> None:
         rec["actual_bits"] = int(8 * sum(len(d) for n, d in desc.streams if n != "escapes"))
         by: dict[str, int] = {}
         for n, d in desc.streams:
             key = "symbols" if n.startswith("symbols.") else n
             by[key] = by.get(key, 0) + 8 * len(d)
         rec["actual_by_stream"] = by
+
+    def _fixed_codec(self, patch: int) -> "TessellationCodec":
+        """The codec of the same weights and parameters that codes with the one fixed tree of ``patch``."""
+        fixed = self.variant(adapt_tree=False, fixed_patch=int(patch))
+        fixed._perturb = self._perturb
+        fixed._trees, fixed._pts = self._trees, self._pts  # the candidate trees are keyed by domain and range
+        return fixed
+
+    def encode(self, values, domain: Domain, eps: float, **kwargs: Any) -> Description:
+        """The description of the field within ``eps``.
+
+        With ``adapt_tree`` and ``tree_guard`` (the defaults) the encoder codes the field with the pruned tree and with
+        every fixed tree of the patch range (what ``variant(adapt_tree=False, fixed_patch=s)`` writes, for ``s`` from
+        ``p_min`` to ``p_max`` on grids and from ``l_min`` to ``l_max`` on meshes and point clouds) and returns the
+        description with the fewest payload bits: a tie keeps the pruned tree, then the smaller patch. The pruning
+        minimizes an estimate of the coded bits, so a fixed tree can code fewer; the guard makes the description at most
+        the size of every fixed tree of the range."""
+        p = self._params
+        if not (p["adapt_tree"] and p["tree_guard"]):
+            return self._encode_one_tree(values, domain, eps, **kwargs)
+        best = self._encode_one_tree(values, domain, eps, **kwargs)
+        rec = self._last_record
+        assert rec is not None
+        cands = [{"tree": "pruned", "patch": None, "payload_bits": int(best.payload_bits)}]
+        hi, lo = (p["p_max"], p["p_min"]) if domain.shape is not None else (p["l_max"], p["l_min"])
+        kept: dict[str, Any] = {"tree": "pruned", "patch": None}
+        for s in T.fixed_patch_sizes(lo, hi):
+            desc = self._fixed_codec(s).encode(values, domain, eps, **kwargs)
+            cands.append({"tree": "fixed", "patch": int(s), "payload_bits": int(desc.payload_bits)})
+            if desc.payload_bits < best.payload_bits:
+                best, kept = desc, {"tree": "fixed", "patch": int(s)}
+        if kept["tree"] == "fixed" and self._wrapper_params is not None:
+            # the certified wrapper records the base parameters its decoder rebuilds the base with
+            wp = self._wrapper_params
+            wp["base_params"] = {**wp["base_params"], "adapt_tree": False, "fixed_patch": kept["patch"]}
+        rec["guard"] = {"kept": kept["tree"], "patch": kept["patch"], "candidates": cands}
+        self._set_actual(rec, best)
         self._last_record = rec
-        return desc
+        return best
 
     def encode_with_record(self, values, domain: Domain, eps: float, **kwargs: Any):
         """``(description, record)``: the record holds, per pruning iteration and decision node, its descriptor,
@@ -883,6 +933,16 @@ class TeselaCodec(CertifiedCodec):
 
     def _sync(self) -> None:
         self._params["base_params"] = self.base.params
+
+    def _encode_one(self, x, domain, eps, tau, params, *args: Any):
+        """The certified encode of one trial. The base encoder may keep a fixed tree (the tree guard): the header then
+        records the base parameters that tree needs, which the decoder rebuilds the base with."""
+        base = self.base
+        base._wrapper_params = params
+        try:
+            return super()._encode_one(x, domain, eps, tau, params, *args)
+        finally:
+            base._wrapper_params = None
 
     def fit(self, samples, domain: Domain, **kwargs: Any):
         rec = self.base.fit(samples, domain, **kwargs)
