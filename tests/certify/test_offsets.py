@@ -10,7 +10,7 @@ import pytest
 from helpers import integral_errors, mesh_domain, power_law_field, region_weights
 
 import teselado.certify as certify
-from teselado.certify import AUTO_BETAS, CertifiedCodec, recovery_inputs, regions_for
+from teselado.certify import AUTO_BETAS, recovery_inputs, regions_for
 from teselado.codecs import get
 from teselado.codecs.base import Codec, EscapeCoder, register
 from teselado.codecs.lorenzo import LorenzoCodec
@@ -87,7 +87,7 @@ def _levels(desc, n_regions):
 def _fields():
     rng = np.random.default_rng(5)
     rough = rng.standard_normal((48, 48))
-    near_const = (3.0 + 1e-7 * rng.standard_normal((48, 48))).astype("float32")
+    near_const = 3.0 + 1e-6 * rng.standard_normal((48, 48))
     return {
         "smooth-f32": (smooth_field((64, 64), np.random.default_rng(3), noise=0.01, dtype="float32"), 8),
         "rough-f64": (rough, 8),
@@ -106,7 +106,7 @@ def test_value_grid_attribute():
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_lorenzo_reconstructs_on_its_value_grid(seed):
     rng = np.random.default_rng(seed)
-    x = rng.standard_normal((40, 40)) * 10 ** rng.integers(-2, 3)
+    x = rng.standard_normal((40, 40)) * 10.0 ** rng.integers(-2, 3)
     dom = Domain.grid(x.shape)
     eps = 0.003 * float(x.max() - x.min())
     codec = get("lorenzo")
@@ -322,15 +322,18 @@ def test_forced_escapes_keep_box_zero_under_offsets(anchor):
     assert integral_errors(x, y, dom, lab, R).max() <= tau
 
 
+@pytest.mark.parametrize("ulps", [300, 1000, 3000])
 @pytest.mark.parametrize("level", [2.0**10, 2.0**20, 2.0**30])
-def test_bound_holds_near_a_power_of_two(level):
-    """The offset adds a float64 value to the base reconstruction; a value just below a power of two, with eps close to
-    the spacing of floats there, would show a rounding error beyond eps_q + b + delta if the guard did not cover it."""
+def test_bound_holds_near_a_power_of_two(level, ulps):
+    """The offset adds a float64 value to the base reconstruction; with the values just below a power of two and eps a
+    few hundred float spacings wide, a rounding error beyond eps_q + b + delta would break the bound if the arithmetic
+    guard did not cover the extra addition."""
+    ulp = 2.0**-53 * level  # the spacing of floats just below the power of two
     rng = np.random.default_rng(6)
-    x = level * (1.0 - 2.0**-30) + 2.0**-52 * level * 40 * rng.standard_normal((32, 32)).cumsum(axis=0)
+    x = level * (1.0 - 2.0**-30) + ulp * 200.0 * rng.standard_normal((32, 32)).cumsum(axis=0)
     dom = Domain.grid(x.shape)
-    eps = 2.0**-52 * level * 300
-    tau = 0.01 * eps * 64 * 1.0
+    eps = ulp * ulps
+    tau = 0.5 * eps * 64
     for K in (1, 16, 32):
         for anchor in ("none", "means"):
             codec = get("certified", offsets=K, beta=0.08, anchor=anchor, block=8)
@@ -361,15 +364,19 @@ def test_description_bytes_are_deterministic():
 
 # the gain -----------------------------------------------------------------------------------------------------------
 def test_offsets_remove_the_refinement_of_a_smooth_correlated_field():
-    x = smooth_field((128, 128), np.random.default_rng(1), noise=0.0)
+    """A narrow bump on a flat background: the base rounds the whole background of a region the same way, so the region
+    mean is off by the rounding error of the level (correlated, not independent); the offset moves it inside the box."""
+    n = 128
+    g = np.arange(n) - n / 2
+    x = 1.3 + 99.0 * np.exp(-(g[:, None] ** 2 + g[None, :] ** 2) / (2 * (n / 16) ** 2))
     dom = Domain.grid(x.shape)
-    eps, tau, lab, R = _eps_tau(x, dom, 1e-3, 16)
+    eps, tau, lab, R = _eps_tau(x, dom, 1e-2, 16)
     kw = dict(beta=0.08, anchor="none", block=16)
     plain = get("certified", offsets=1, **kw).encode(x, dom, eps, tau=tau)
     shifted = get("certified", offsets=16, **kw).encode(x, dom, eps, tau=tau)
     assert int((_levels(plain, R) > 0).sum()) > R // 2
     assert int((_levels(shifted, R) > 0).sum()) == 0
-    assert shifted.payload_bits < plain.payload_bits
+    assert shifted.payload_bits < 0.7 * plain.payload_bits
 
 
 # decoding what 0.01.001 wrote: fixed parameters, streams and decoded values pinned from that release ------------------

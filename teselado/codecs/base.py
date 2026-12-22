@@ -86,6 +86,9 @@ class Codec(ABC):
 
     id: ClassVar[str]
     supports_conservation: ClassVar[bool] = False
+    # True when the reconstruction of every value the codec does not escape is exactly ``2 e * rint(x / (2 e))`` for
+    # the bound ``e`` it was given: the certified recovery may then shift that grid per region (``offsets``).
+    value_grid: ClassVar[bool] = False
 
     def __init__(self, **params: Any) -> None:
         self._params = self._validate_params(dict(params))

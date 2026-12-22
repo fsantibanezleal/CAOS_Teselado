@@ -71,6 +71,6 @@ def test_learned_code_matches_the_pin():
     now = _digests()
     assert now == PINNED, (
         "The code under teselado/learned/ changed. If what `fit` trains or how a checkpoint loads changed, bump "
-        "TRAINING_ABI in teselado/training_abi.py and set TRAINING_ABI_SINCE to the next release; otherwise only update "
-        f"the pin in this test. Current digests: {now}"
+        "TRAINING_ABI in teselado/training_abi.py and set TRAINING_ABI_SINCE to the next release; otherwise only "
+        f"update the pin in this test. Current digests: {now}"
     )

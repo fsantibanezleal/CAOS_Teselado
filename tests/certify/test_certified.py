@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _encode(x, domain, eps, tau, **kw):
-    keys = ("base", "base_params", "beta", "anchor", "regions", "block", "functionals", "target_prediction")
+    keys = ("base", "base_params", "beta", "anchor", "offsets", "regions", "block", "functionals", "target_prediction")
     params = {k: kw.pop(k) for k in keys if k in kw}
     codec = get("certified", **params)
     return codec, codec.encode(x, domain, eps, tau=tau, **kw)
@@ -333,7 +333,7 @@ def test_refined_positions_round_trip(rng):
     dom = Domain.grid(x.shape)
     eps = 1e-3 * float(x.max() - x.min())
     lab, R, w, W = region_weights(dom, block=8)
-    codec, desc = _encode(x, dom, eps, 0.005 * eps * float(W.max()), block=8, beta=0.02)
+    codec, desc = _encode(x, dom, eps, 0.005 * eps * float(W.max()), block=8, beta=0.02, offsets=1)
     desc = Description.from_bytes(desc.to_bytes())
     inp = recovery_inputs(desc, dom)
     base = get("lorenzo")
@@ -370,7 +370,7 @@ def test_header_validates_against_the_schema(rng):
     x = smooth_field((32, 32), rng)
     dom = Domain.grid(x.shape)
     eps = 1e-3 * float(x.max() - x.min())
-    codec, desc = _encode(x, dom, eps, 0.01 * eps * 64, block=8)
+    codec, desc = _encode(x, dom, eps, 0.01 * eps * 64, block=8, offsets=1)
     jsonschema.Draft202012Validator(Description.header_schema()).validate(desc.header)
     Description.check_header(desc.header)
     h = desc.header

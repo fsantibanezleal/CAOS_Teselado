@@ -23,6 +23,7 @@ class LorenzoCodec(Codec):
 
     id = "lorenzo"
     bit_exact_decode = True
+    value_grid = True  # the reconstruction is dequantize(dual_quantize(x, eps), eps)
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
