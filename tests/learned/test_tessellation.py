@@ -603,9 +603,15 @@ def _platform_key() -> tuple:
     return tuple(forced.split("|")) if forced else (sys.platform, platform.machine(), torch.__version__)
 
 
+PIN_ENGINE_VERSION = "0.1.0"  # the engine version in the header when the golden hashes were recorded
+
+
 def test_set_field_bytes_unchanged():
     """Descriptions of the set-field codec are byte-identical to those written before ``nets.py`` gained the shared
-    set encoder and FiLM decoder (hashes recorded on the engine at the merge of the anchor unit, an untrained state)."""
+    set encoder and FiLM decoder (hashes recorded on the engine at the merge of the anchor unit, an untrained state).
+
+    The header records the engine version, which every release changes, so the hash is taken with the version the pin
+    was recorded under (0.1.0): the pin checks the codec's bytes, not the release number."""
     if _platform_key() != PIN_PLATFORM:
         pytest.skip(f"the byte pin was recorded on {PIN_PLATFORM}: it is platform-specific (rounding of torch)")
     golden = {
@@ -616,7 +622,9 @@ def test_set_field_bytes_unchanged():
         dom = make_domain(kind)
         x = field_on(dom, seed=70, stress=True)
         codec = get("set-field", **PARAMS["set-field"]).init_untrained(lo=-3.0, hi=5.0, seed=0)
-        got = hashlib.sha256(codec.encode(x, dom, eps_of(x, 0.01)).to_bytes()).hexdigest()
+        desc = codec.encode(x, dom, eps_of(x, 0.01))
+        desc.header["codec"]["engine_version"] = PIN_ENGINE_VERSION
+        got = hashlib.sha256(desc.to_bytes()).hexdigest()
         assert got == want, kind
 
 
