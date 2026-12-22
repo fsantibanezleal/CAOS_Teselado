@@ -51,6 +51,7 @@ class DomainCache:
 
     def __init__(self, maxsize: int = 64) -> None:
         self.maxsize = int(maxsize)
+        self._base: int | None = None  # the bound to return to after reserve()
         self._items: OrderedDict[Any, Any] = OrderedDict()
 
     def get(self, key: Any, build: Callable[[], Any]) -> Any:
@@ -68,6 +69,19 @@ class DomainCache:
 
     def clear(self) -> None:
         self._items.clear()
+
+    def reserve(self, n: int) -> None:
+        """Raise the bound to at least ``n`` entries (never lowers it) until :meth:`restore`."""
+        if self._base is None:
+            self._base = self.maxsize
+        self.maxsize = max(self.maxsize, int(n))
+
+    def restore(self) -> None:
+        """Return to the bound before :meth:`reserve` and drop the least recently used entries beyond it."""
+        if self._base is not None:
+            self.maxsize, self._base = self._base, None
+        while len(self._items) > self.maxsize:
+            self._items.popitem(last=False)
 
 
 class LearnedCodec(TrainableMixin, Codec):
@@ -176,9 +190,15 @@ class LearnedCodec(TrainableMixin, Codec):
 
         return fit(self, samples, domain, **kwargs)
 
-    def _prepare(self, fields: list[np.ndarray], domain: Domain, lo: float, hi: float) -> Any:
+    def _caches(self) -> list[DomainCache]:
+        """Every per-domain cache of the codec (reserved while a per-field fit runs)."""
+        return [v for v in vars(self).values() if isinstance(v, DomainCache)]
+
+    def _prepare(self, fields: list[np.ndarray], domain: Domain, lo: float, hi: float, val_domains=None) -> Any:
         """Per-training-run context for sampling and validation (for example the tessellation). ``domain`` is a list
-        with one domain per field when ``multi_domain`` is True and the fields have distinct domains."""
+        with one domain per field when ``multi_domain`` is True and the fields have distinct domains;
+        ``val_domains`` (one Domain or a list) are the validation domains, for codecs that build structures per domain
+        before the timed steps."""
         return None
 
     def _train_batch(self, ctx: Any, fields: list[np.ndarray], domain: Domain, rng, batch: int, lo: float, hi: float):
@@ -198,3 +218,19 @@ def relative_l2(pred: np.ndarray, x: np.ndarray) -> float:
     a = np.asarray(x, dtype=np.float64).reshape(-1)
     den = float(np.linalg.norm(a - a.mean()))
     return float(np.linalg.norm(np.asarray(pred, dtype=np.float64).reshape(-1) - a)) / (den if den > 0 else 1.0)
+
+
+def distinct_domains(*domains) -> list[Domain]:
+    """The distinct Domains among Domains and lists of Domains (None skipped): by object identity first, then by
+    ``sha256()``, in first-seen order."""
+    seen_id: set[int] = set()
+    by_hash: dict[str, Domain] = {}
+    for item in domains:
+        if item is None:
+            continue
+        for d in [item] if isinstance(item, Domain) else item:
+            if id(d) in seen_id:
+                continue
+            seen_id.add(id(d))
+            by_hash.setdefault(d.sha256(), d)
+    return list(by_hash.values())

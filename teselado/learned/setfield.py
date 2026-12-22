@@ -31,7 +31,7 @@ from teselado.codecs.residual import (
 from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.learned.base import DomainCache, LearnedCodec, relative_l2
+from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains, relative_l2
 from teselado.learned.nets import deterministic_cpu, span_of
 from teselado.quantize import dequantize, dual_quantize
 from teselado.tree import KdTree
@@ -250,10 +250,17 @@ class SetFieldCodec(LearnedCodec):
         return decode_residual(pred.reshape(want), streams, eps).astype(dtype)
 
     # training -----------------------------------------------------------------------------------------------------
-    def _prepare(self, fields, domain, lo, hi):
+    def _prepare(self, fields, domain, lo, hi, val_domains=None):
+        """One domain: its tessellation. One per field: every distinct training and validation domain's tessellation is
+        built here, once, before the timed steps (``fit`` raised the cache to hold them all)."""
+        self._prebuild(domain, val_domains)
         if isinstance(domain, Domain):
             return self._tessellation(domain)
-        return None  # one domain per field: their tessellations are built when drawn, in the bounded cache
+        return None
+
+    def _prebuild(self, domain, val_domains) -> None:
+        for d in distinct_domains(domain, val_domains):
+            self._tessellation(d)
 
     def _train_batch(self, tess, fields, domain, rng, batch, lo, hi):
         if not isinstance(domain, Domain):

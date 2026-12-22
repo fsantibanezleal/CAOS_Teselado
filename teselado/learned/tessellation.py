@@ -40,7 +40,7 @@ from teselado.codecs.residual import check_patch_param, code_residual, decode_re
 from teselado.description import Description, DescriptionError, StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.learned.base import DomainCache, LearnedCodec
+from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains
 from teselado.learned.nets import FilmSiren, SetEncoder, deterministic_cpu
 from teselado.quantize import dequantize, dual_quantize
 
@@ -734,12 +734,19 @@ class TessellationCodec(LearnedCodec):
 
         return self._tctx.get(domain.sha256(), build)
 
-    def _prepare(self, fields, domain, lo, hi):
+    def _prepare(self, fields, domain, lo, hi, val_domains=None):
+        """One domain: its context. One per field: the context of every distinct training and validation domain is
+        built here, once, before the timed steps (``fit`` raised the caches to hold them all)."""
         self._val_track = {"rel": math.inf, "per": None}
         span = max(hi - lo, 1e-30)
+        self._prebuild(domain, val_domains)
         if isinstance(domain, Domain):
             return {**self._train_ctx(domain), "span": span}
-        return {"span": span}  # one domain per field: their trees are built when drawn, in the bounded caches
+        return {"span": span}
+
+    def _prebuild(self, domain, val_domains) -> None:
+        for d in distinct_domains(domain, val_domains):
+            self._train_ctx(d)
 
     def _train_batch(self, ctx, fields, domain, rng, batch, lo, hi):
         per_field = not isinstance(domain, Domain)

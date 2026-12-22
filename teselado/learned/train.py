@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from teselado.domain import Domain
-from teselado.learned.base import LearnedCodec
+from teselado.learned.base import LearnedCodec, distinct_domains
 
 PRECISIONS = ("fp32", "bf16")
 
@@ -158,89 +158,99 @@ def fit(
         val, val_source, vdom = fields, "train", domain
     lo, hi = _range(fields)
 
-    torch.manual_seed(int(seed))
-    rng = np.random.default_rng(int(seed))
-    module = codec._build_module()
-    ctx = codec._prepare(fields, domain, lo, hi)
-    if codec.id == "vqvae":
-        need = codec._params["codebook_size"]
-        per_crop = math.prod(n // codec._params["downsample"] for n in ctx["padded"])
-        if batch * per_crop < need:
-            raise ValueError(
-                f"a batch of {batch} gives {batch * per_crop} latent vectors but the k-means initialisation of the "
-                f"codebook needs at least codebook_size={need}: raise batch or lower codebook_size"
-            )
-    module.to(device).train()
-    opt = torch.optim.AdamW(module.parameters(), lr=float(lr), weight_decay=1e-4)
-    warm = min(int(warmup), steps // 2)
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: _lr_factor(s, steps, warm))
-    use_amp = precision == "bf16"
+    # every distinct training and validation domain keeps its structures for the whole run: a batch draws over all the
+    # fields, and a cache smaller than their number would rebuild what it evicted at almost every step
+    held = distinct_domains(domain, vdom)
+    caches = codec._caches()
+    for c in caches:
+        c.reserve(len(held))
+    try:
+        torch.manual_seed(int(seed))
+        rng = np.random.default_rng(int(seed))
+        module = codec._build_module()
+        ctx = codec._prepare(fields, domain, lo, hi, val_domains=vdom)
+        if codec.id == "vqvae":
+            need = codec._params["codebook_size"]
+            per_crop = math.prod(n // codec._params["downsample"] for n in ctx["padded"])
+            if batch * per_crop < need:
+                raise ValueError(
+                    f"a batch of {batch} gives {batch * per_crop} latent vectors but the k-means initialisation of the "
+                    f"codebook needs at least codebook_size={need}: raise batch or lower codebook_size"
+                )
+        module.to(device).train()
+        opt = torch.optim.AdamW(module.parameters(), lr=float(lr), weight_decay=1e-4)
+        warm = min(int(warmup), steps // 2)
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: _lr_factor(s, steps, warm))
+        use_amp = precision == "bf16"
 
-    def to_device(b):
-        return tuple(t.to(device) for t in b) if isinstance(b, tuple) else b.to(device)
+        def to_device(b):
+            return tuple(t.to(device) for t in b) if isinstance(b, tuple) else b.to(device)
 
-    best: dict[str, Any] = {"rel_l2": math.inf, "state": None, "step": 0, "metrics": {}}
-    curve: list[list] = []
-    clock = {"train": 0.0, "eval": 0.0}
-    mean_ref: list[float] = []  # the patch-mean reference does not depend on the network: the first value stands
+        best: dict[str, Any] = {"rel_l2": math.inf, "state": None, "step": 0, "metrics": {}}
+        curve: list[list] = []
+        clock = {"train": 0.0, "eval": 0.0}
+        mean_ref: list[float] = []  # the patch-mean reference does not depend on the network: the first value stands
 
-    def evaluate(step: int) -> None:
-        t0 = time.perf_counter()
-        module.eval()
-        m = codec._validate(module, ctx, val, vdom, lo, hi, device)
-        module.train()
-        curve.append([int(step), float(m["rel_l2"])])
-        if "rel_l2_mean" in m and not mean_ref:
-            mean_ref.append(float(m["rel_l2_mean"]))
-        clock["eval"] += time.perf_counter() - t0
-        if m["rel_l2"] < best["rel_l2"] or best["state"] is None:
-            best.update(rel_l2=m["rel_l2"], step=step, metrics=m,
-                        state={k: v.detach().cpu().clone() for k, v in module.state_dict().items()})
+        def evaluate(step: int) -> None:
+            t0 = time.perf_counter()
+            module.eval()
+            m = codec._validate(module, ctx, val, vdom, lo, hi, device)
+            module.train()
+            curve.append([int(step), float(m["rel_l2"])])
+            if "rel_l2_mean" in m and not mean_ref:
+                mean_ref.append(float(m["rel_l2_mean"]))
+            clock["eval"] += time.perf_counter() - t0
+            if m["rel_l2"] < best["rel_l2"] or best["state"] is None:
+                best.update(rel_l2=m["rel_l2"], step=step, metrics=m,
+                            state={k: v.detach().cpu().clone() for k, v in module.state_dict().items()})
 
-    last_loss = math.nan
-    for step in range(steps):
-        t0 = time.perf_counter()
-        b = to_device(codec._train_batch(ctx, fields, domain, rng, batch, lo, hi))
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_amp):
-            loss = codec._train_loss(module, b)
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(module.parameters(), 1.0)
-        opt.step()
-        sched.step()
-        last_loss = float(loss.detach())
-        if not math.isfinite(last_loss):
-            raise RuntimeError(f"the training loss became {last_loss} at step {step}: lower lr")
-        clock["train"] += time.perf_counter() - t0
-        if (step + 1) % int(eval_every) == 0 or step + 1 == steps:
-            evaluate(step + 1)
+        last_loss = math.nan
+        for step in range(steps):
+            t0 = time.perf_counter()
+            b = to_device(codec._train_batch(ctx, fields, domain, rng, batch, lo, hi))
+            with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_amp):
+                loss = codec._train_loss(module, b)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(module.parameters(), 1.0)
+            opt.step()
+            sched.step()
+            last_loss = float(loss.detach())
+            if not math.isfinite(last_loss):
+                raise RuntimeError(f"the training loss became {last_loss} at step {step}: lower lr")
+            clock["train"] += time.perf_counter() - t0
+            if (step + 1) % int(eval_every) == 0 or step + 1 == steps:
+                evaluate(step + 1)
 
-    module.load_state_dict(best["state"])
-    codec._install(copy.deepcopy(module).cpu(), lo, hi)
-    record: dict[str, Any] = {
-        "steps": steps,
-        "epochs": max(1, math.ceil(steps * batch / len(fields))),
-        "batch": batch,
-        "lr": float(lr),
-        "seed": int(seed),
-        "device": device,
-        "precision": precision,
-        "val_rel_l2": float(best["rel_l2"]),
-        "selected_step": int(best["step"]),
-        "final_train_loss": last_loss,
-        "n_train": len(fields),
-        "n_val": len(val),
-        "val_source": val_source,
-        "lo": lo,
-        "hi": hi,
-        "curve": curve,
-        "train_seconds": float(clock["train"]),
-        "eval_seconds": float(clock["eval"]),
-    }
-    if mean_ref:
-        record["val_rel_l2_mean"] = mean_ref[0]
-    for k in ("codebook_usage", "perplexity"):
-        if k in best["metrics"]:
-            record[k] = float(best["metrics"][k])
-    codec.training_record = record
-    return record
+        module.load_state_dict(best["state"])
+        codec._install(copy.deepcopy(module).cpu(), lo, hi)
+        record: dict[str, Any] = {
+            "steps": steps,
+            "epochs": max(1, math.ceil(steps * batch / len(fields))),
+            "batch": batch,
+            "lr": float(lr),
+            "seed": int(seed),
+            "device": device,
+            "precision": precision,
+            "val_rel_l2": float(best["rel_l2"]),
+            "selected_step": int(best["step"]),
+            "final_train_loss": last_loss,
+            "n_train": len(fields),
+            "n_val": len(val),
+            "val_source": val_source,
+            "lo": lo,
+            "hi": hi,
+            "curve": curve,
+            "train_seconds": float(clock["train"]),
+            "eval_seconds": float(clock["eval"]),
+        }
+        if mean_ref:
+            record["val_rel_l2_mean"] = mean_ref[0]
+        for k in ("codebook_usage", "perplexity"):
+            if k in best["metrics"]:
+                record[k] = float(best["metrics"][k])
+        codec.training_record = record
+        return record
+    finally:
+        for c in caches:
+            c.restore()
