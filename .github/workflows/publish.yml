@@ -1,0 +1,75 @@
+# Publish `teselado` to PyPI via Trusted Publishing (OIDC), no stored token (ADR-0061).
+#
+# One-time owner setup, outstanding until the first release: add a PyPI "pending publisher" for project
+# `teselado`, owner `fsantibanezleal`, repo `CAOS_Teselado`, workflow `publish.yml`, environment `pypi`.
+#
+# Triggered by a PUBLISHED RELEASE only, never by a tag push, so publishing is an explicit act.
+name: publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+
+      - name: Smoke-install the wheel in a clean venv, encode and decode with the Lorenzo codec
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/python -m pip install dist/*.whl
+          cd /tmp   # import the INSTALLED wheel, not the checkout
+          /tmp/smoke/bin/python - <<'PY'
+          import numpy as np
+          import teselado as t
+          from teselado.codecs import get
+          from teselado.description import Description
+          from teselado.domain import Domain
+
+          x = np.cumsum(np.random.default_rng(0).normal(size=(96, 64)), axis=0).astype("float32")
+          d = Domain.grid(x.shape)
+          c = get("lorenzo")
+          eps = 1e-3 * float(x.max() - x.min())
+          blob = c.encode(x, d, eps).to_bytes()
+          y = c.decode(Description.from_bytes(blob), d)
+          err = float(np.abs(y.astype("float64") - x.astype("float64")).max())
+          assert err <= eps, (err, eps)
+          print(f"smoke OK: teselado {t.__version__}, {len(blob)} bytes, max error {err / eps:.3f} of the bound")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write   # OIDC: PyPI mints a short-lived token, nothing is stored
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1

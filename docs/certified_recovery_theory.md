@@ -1,0 +1,217 @@
+# Certified conservative recovery: theory
+
+The `certified` codec keeps two properties of a reduced field at once, on any error-bounded base codec and on every
+decoder platform whose arithmetic differs from the encoder's by at most a declared tolerance:
+
+1. a pointwise bound, $|\hat u_i - u_i| \le \varepsilon$ for every value $i$;
+2. the weighted integral of every region $P_k$, $\left|\sum_{i \in P_k} w_i(\hat u_i - u_i)\right| \le \tau$.
+
+The module is `teselado/certify.py`; this page states the method, its solvers and the guarantee with its proof. The
+diagram of the box and the projection is [certified_projection.svg](svg/certified_projection.svg).
+
+![A region, its boxes and the projection](svg/certified_projection.svg)
+
+## 1. Why a projection is not enough, and why tightening costs rate
+
+Let $u \in \mathbb{R}^N$ be the field, $w_i > 0$ the quadrature weights of the domain, $P_1, \dots, P_R$ a partition of the
+values into regions, and $W_k = \sum_{i \in P_k} w_i$ the weight of region $k$. An error-bounded base codec returns $v^0$
+with $|v^0_i - u_i| \le \varepsilon_q$. The region integral of the error, $\sum_{i \in P_k} w_i (v^0_i - u_i)$, can be as
+large as $\varepsilon_q W_k$ and has no reason to be small.
+
+Two direct remedies exist in the literature (references 7 to 10 of [references.md](references.md)):
+
+* Project the decoded field onto the integral constraints. The closed form is the equality-constrained least
+  squares correction $x = x^0 - W^{-1}G^T(G W^{-1} G^T)^{-1}(G x^0 - b)$, which for one functional per region is a uniform
+  shift of $r_k / W_k$ over the region. It restores the integrals and does not bound the shift of any single value, so the
+  pointwise bound is lost. The package implements it as `lsq-projection`; in the test
+  `test_lsq_projection_keeps_integrals_and_loses_the_pointwise_bound` the maximum error on the constructed field is 1.73
+  times eps while the integrals stay within tau (engine-certify-2026-12-18, D2).
+* Tighten the pointwise bound until the integrals follow: every value within $\varepsilon'$ gives a region integral within
+  $\varepsilon' W_k$, so $\varepsilon' = \min(\varepsilon, (\tau - \delta W_{\max}) / W_{\max})$. The package implements it
+  as `tightened-bound`. The price is the rate of the finer bound. On the 64 x 64 smooth test field of the certified
+  tests (eps 1e-3 of the range, tau = 0.01 eps W, block 8) it needs 67496 bits against 19720 bits for `certified`
+  (engine-certify-2026-12-18, Second round, D4).
+
+The certified recovery keeps the pointwise bound as a hard constraint of the projection (a box) and moves only as much
+as the integral requires.
+
+## 2. The construction
+
+Notation: $\varepsilon$ the user's pointwise bound; $\tau$ the integral tolerance; $\beta \in (0,1)$ the share of
+$\varepsilon$ given to the projection; $b = \beta\varepsilon$ the box half-width; $\delta$ the decoder tolerance (how far
+another platform's $v^0$ or arithmetic may differ); $s$ the arithmetic slack (rounding of the cast to float32 and float64
+summation guards, `_slacks`).
+
+**Budget.** The base codec runs at
+$$\varepsilon_q = \varepsilon - b - \delta - s \tag{1}$$
+so that $|v^0_i - u_i| \le \varepsilon_q$. If $\varepsilon_q \le 0$ the encoder raises `ValueError` naming the box and the
+tolerance.
+
+**Targets.** The encoder quantizes the region integrals $m_k = \sum_{i \in P_k} w_i u_i$ with step $2\tau'$:
+$$q_k = \operatorname{rint}\!\left(\frac{m_k}{2\tau'}\right), \qquad \hat m_k = 2\tau' q_k, \qquad |\hat m_k - m_k| \le \tau' \tag{2}$$
+where $\tau' = \tau - (\delta + s_{\rm int}) W_{\max}$ and $W_{\max} = \max_k W_k$ (`_Plan`). The integer codes $q_k$ go to the
+`targets` stream, predicted from the base reconstruction when the base codec is bit exact and from neighbouring regions
+otherwise (`target_prediction`). The condition $\tau' > 0$ is checked: $\tau$ must exceed the decoder tolerance times the
+largest region weight.
+
+**Projection.** The decoder computes $r_k = \hat m_k - \sum_{i\in P_k} w_i v^0_i$ and the field
+$$v_i = v^0_i + \operatorname{clip}(\lambda_k,\,-b_i,\,b_i),\qquad \sum_{i \in P_k} w_i \operatorname{clip}(\lambda_k,-b_i,b_i) = r_k \tag{3}$$
+with $b_i = b$ except $b_i = 0$ for escaped values and for values of a region stored exactly. This is the minimizer of
+$\tfrac12\sum_i w_i(v_i - v^0_i)^2$ subject to $\sum_{i\in P_k} w_i v_i = \hat m_k$ and $|v_i - v^0_i| \le b_i$: the
+Lagrangian of region $k$ is minimized value by value by $v_i - v^0_i = \operatorname{clip}(\lambda_k, -b_i, b_i)$, and
+$\lambda_k$ is the multiplier of the integral constraint (the module docstring calls the pair the KKT point).
+
+Writing $g_k(\lambda) = \sum_{i \in P_k} w_i \operatorname{clip}(\lambda, -b_i, b_i)$, the function $g_k$ is nondecreasing,
+piecewise linear, equals 0 at 0 and saturates at $\pm B_k$ with $B_k = \sum_{i\in P_k} w_i b_i$. Equation (3) has a root if
+and only if $|r_k| \le B_k$, the region is then *feasible*. When $|r_k| > B_k$ the multiplier saturates at the edge of the
+box and the integral is not reached; the encoder never sends such a region unrefined (section 4).
+
+## 3. Solvers
+
+### 3.1 One functional per region: an exact vectorised solve
+
+Take $r \ge 0$ (the sign is restored at the end). The root $\mu$ of $\sum_i w_i \min(\mu, b_i) = r$ is found without
+iteration. Sort the values of the region by $b_i$ ascending, and let $f(\mu) = \sum_i w_i \min(\mu, b_i)$. At the breakpoint
+$b_{(j)}$,
+$$f(b_{(j)}) = \sum_{l \le j} w_{(l)} b_{(l)} + b_{(j)} \sum_{l > j} w_{(l)} \tag{4}$$
+and $f$ is linear between consecutive breakpoints with slope $\sum_{l > j} w_{(l)}$. The first $j$ with $f(b_{(j)}) \ge r$
+holds the root, $\mu = b_{(j-1)} + (r - f(b_{(j-1)})) / \sum_{l \ge j} w_{(l)}$. One `lexsort` by (region, box), one cumulative
+sum and one segment search do this for all regions at once (`_solve_k1`); there is no loop over regions or values. A
+region whose target is out of reach gets the largest box of the region (saturation).
+
+### 3.2 Three functionals per region: semismooth Newton
+
+With `functionals=3` the constraints are the integral and the two first moments about the weighted centroid. For the
+first two coordinates $(x, y)$ of the points and the weighted centroid $(\bar x_k, \bar y_k)$,
+$$\phi_i = (1,\; x_i - \bar x_k,\; y_i - \bar y_k)^T, \qquad \sum_{i\in P_k} w_i\,\phi_i\,v_i = \hat m_k \in \mathbb{R}^3 .$$
+The decoded field is $v_i = v^0_i + \operatorname{clip}(\phi_i^T\lambda_k, -b_i, b_i)$ with $\lambda_k \in \mathbb{R}^3$ the root
+of
+$$F(\lambda) = \sum_{i \in P_k} w_i\,\phi_i \operatorname{clip}(\phi_i^T\lambda,-b_i,b_i) - r_k = 0 .$$
+$F$ is the gradient of the convex function $\Psi(\lambda) = \sum_i w_i\,\psi_{b_i}(\phi_i^T\lambda) - r_k^T\lambda$, with
+$\psi_b(t) = t^2/2$ for $|t| \le b$ and $b|t| - b^2/2$ otherwise (a Huber function), which follows from minimizing the
+Lagrangian over each $v_i$ (derivation from the KKT conditions above); so the root is the minimizer of a convex function.
+`_newton_region` iterates
+$$\lambda \leftarrow \lambda - \alpha\,J^{-1}F(\lambda), \qquad J = \sum_{i:\,|\phi_i^T\lambda| < b_i} w_i\,\phi_i\phi_i^T + 10^{-12} W_k I,$$
+with $\alpha$ found by Armijo backtracking (factor 1/2, floor $10^{-10}$, constant $10^{-4}$) on the scaled residual
+$\max_j |F_j| / \sum_i w_i b_i |\phi_{ij}|$, at most 50 iterations and a scaled tolerance of $10^{-12}$. The moment
+tolerances are $\tau' L_k$ with
+$$L_k = \sqrt{\frac{\sum_{i \in P_k} w_i\left((x_i-\bar x_k)^2 + (y_i - \bar y_k)^2\right)}{W_k}}$$
+the weighted radius of the region (1 when the region is a single point), and the three functionals are quantized with steps
+$2\tau'$, $2\tau' L_k$, $2\tau' L_k$.
+
+The torch decoder platform (`teselado.learned.project.project_torch`) implements both solves in float64 with the same
+constants; the K = 1 solve uses two stable sorts and `torch.segment_reduce` over a stable label order, so it is
+deterministic on CUDA (no atomics).
+
+## 4. Feasibility and refinement
+
+A region is accepted when it is feasible with a margin of $\delta$ on every box:
+$$|r_k| \le \sum_{i \in P_k} w_i \max(b_i - \delta, 0) \tag{5}$$
+(`feasible`; for K = 3 the semismooth solve with the reduced boxes must reach a scaled residual of $10^{-9}$). The encoder
+also accepts a K = 1 region whose integral $\sum w_i v^0_i$ is already within $\tau'$ of the true one, since the projection
+moves the integral from $\sum w_i v^0_i$ towards $\hat m_k$ and never past it; this only avoids needless refinement, the
+final verification decides.
+
+An infeasible region is refined:
+
+* **K = 1, value-level marked refinement** (`_mark_region`). Let $e_i = u_i - v^0_i$. Among the values with
+  $\operatorname{sign}(e_i) = \operatorname{sign}(r_k)$ and $b_i > 0$, in decreasing order of $w_i|e_i|$, the encoder
+  re-codes the fewest that make the region feasible (or bring its integral within $\tau'$): each at level $\ell$ means the
+  residual $e_i$ quantized with step $2\varepsilon_q / 4^{\ell}$, so its error is at most $\varepsilon_q / 4^{\ell}$ and it keeps
+  its box. Level 1 is tried first, then levels 2 and 3 on the same candidates.
+* **Exact storage, level 4.** A region that no level makes feasible stores its values exactly (box 0, raw values after the
+  escape coder's layout).
+* **K = 3, region-level.** No sign rule exists for three functionals, so whole regions are refined at rising levels (each
+  pass raises the level of some infeasible region; at most four passes).
+
+The refined values cost positions (gaps between refined values of a region, `refine.positions`) and codes
+(`refine.residual`). Before returning, the encoder decodes in the same process and checks the bound at every value and the
+tolerance of every functional of every region (`_verify`); a violation raises `RuntimeError` naming it.
+
+## 5. The mean anchor
+
+On a field with a near-constant background, the base codec's errors are frozen at a bias (Lorenzo predicts the first value
+as 0, so a constant background decodes with an error near the bound on all its values), and every region integral is then
+off by a multiple of the tolerance (finding F20, 2026-12-18). The `anchor` parameter fixes this:
+
+$$a_k = \operatorname{rint}\!\left(\frac{\bar u_k}{2b}\right), \qquad A_i = 2b\,a_k \ (i \in P_k), \qquad \bar u_k = \frac{1}{W_k}\sum_{i\in P_k} w_i u_i \tag{6}$$
+
+The description first carries $a_k$ (stream `anchor`, predicted by the Lorenzo difference over the block grid when the
+regions are grid blocks, by the previous region otherwise). The base codec then codes $u - A$ in float64 at $\varepsilon_q$,
+and the decoder rebuilds $v^0 = A + \text{decode}(\text{base})$. The anchor adds back exactly what the base was given to
+subtract, so the base's bound is the bound of $v^0$. `anchor="auto"` (default) encodes with and without the anchor for
+every box share and keeps the smaller description, a tie keeping `none`. The decoder reads a description without `anchor`
+as `none` and refuses a header that says `auto`.
+
+Measured effect (engine-anchor-2026-12-18 and finding F20, six first held-out fields of the turbulent radiative layer case,
+rate as a multiple of plain Lorenzo's rate at eps = 1e-2, 1e-3, 1e-4 of the range): 2.438, 1.477 and 1.338 without the
+anchor, 1.419, 1.189 and 1.080 with it; largest error 0.9997 eps, largest integral error 0.9884 tau. The information floor
+at the loosest bound is stated in F20: the integrals at tau = 0.01 eps W cost about 11 bits per region when coded in full.
+
+## 6. The guarantee and its proof
+
+**Theorem.** Let the base codec satisfy $|v^0_i - u_i| \le \varepsilon_q$ on the encoder, with escaped and exact values
+reproduced exactly ($b_i = 0$ there). Let a decoder platform compute a base reconstruction $\tilde v^0$ with
+$|\tilde v^0_i - v^0_i| \le \delta$ and any multiplier $\tilde\lambda_k$ (a real number, however obtained), and output
+$\tilde v_i = \tilde v^0_i + \operatorname{clip}(\tilde\lambda_k, -b_i, b_i)$. Then:
+
+(a) $|\tilde v_i - u_i| \le \varepsilon$ for every $i$ (the cast to the source dtype is covered by the slack $s$);
+
+(b) if every region is feasible with margin $\delta$ in the sense of (5), and the platform's multiplier solves the
+region's equation to the solver tolerance, then $\left|\sum_{i\in P_k} w_i(\tilde v_i - u_i)\right| \le \tau$.
+
+*Proof of (a).* By the triangle inequality,
+$$|\tilde v_i - u_i| \le |\tilde v_i - \tilde v^0_i| + |\tilde v^0_i - v^0_i| + |v^0_i - u_i| \le b_i + \delta + \varepsilon_q \le b + \delta + \varepsilon_q = \varepsilon - s \le \varepsilon,$$
+where the first term is at most $b_i$ because the output of $\operatorname{clip}(\cdot, -b_i, b_i)$ lies in $[-b_i, b_i]$ whatever its
+argument, and the last equality is (1). The step holds for every $\tilde\lambda_k$, which is why the pointwise bound does
+not depend on how a platform computes the multiplier. $\square$
+
+*Proof of (b).* The platform's right-hand side is $\tilde r_k = \hat m_k - \sum w_i\tilde v^0_i$ and
+$|\tilde r_k - r_k| \le \delta W_k$, so (5) gives $|\tilde r_k| \le \sum_i w_i b_i$ (the margin $\delta$ on every box absorbs the
+shift of the right-hand side): the equation (3) of the platform has a root. A multiplier solving it to the solver tolerance
+gives $\sum_{i\in P_k} w_i \tilde v_i = \hat m_k$ up to that tolerance, hence
+$\left|\sum w_i(\tilde v_i - u_i)\right| \le |\hat m_k - m_k| + \text{tolerance} \le \tau' + (\delta + s_{\rm int}) W_{\max} = \tau$ by (2). The
+guards $s_{\rm int}$ are in the definition of $\tau'$ to absorb the float arithmetic of the sums. $\square$
+
+Where a decoder differs from the encoder by more than $\delta$ in $v^0$ (a learned base on another device), statement (a)
+needs $\delta$ replaced by the measured difference; the documented position is that a learned base decodes on the CPU,
+and the guarantee across platforms is the guarantee of the projection given $v^0$ (finding F18, 2026-12-18; see
+[architecture.md](architecture.md), decoder platforms).
+
+**Tolerance for the moments** (K = 3): statement (b) holds per functional with $\tau' L_k$ in place of $\tau'$ for the two
+moments.
+
+## 7. Parameters
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `base`, `base_params` | `lorenzo`, `{"order": 1}` | Any registered error-bounded codec |
+| `beta` | `"auto"` | Share of eps given to the box. A number fixes it. `"auto"` encodes at 0.02, 0.035, 0.05 and 0.08 and keeps the fewest payload bits |
+| `anchor` | `"auto"` | `none`, `means` or `auto` (section 5) |
+| `regions` | `blocks` | `blocks`, `leaves` (the same request) or `given` (caller labels, stored as `labels_sha256`) |
+| `block` | 16 | Cells per axis of a region block, or `block * block` points per k-d leaf |
+| `functionals` | 1 | 1 (the integral) or 3 (the integral and two moments) |
+| `target_prediction` | `base` if the base class is `bit_exact_decode`, else `neighbors` | How the target codes are predicted |
+| `delta` | `min(1e-6 * range, 1e-3 * eps)` | The decoder tolerance. The default was `min(1e-6 range, 0.01 eps)` in the first design; at eps = 1e-4 of the range and tau = 0.01 eps W it left no integral tolerance (finding F17) |
+
+`encode(values, domain, eps, *, tau, delta=None, eps_rel=None, value_range=None, labels=None)` needs `tau`; `decode` needs
+`labels` for `given` regions.
+
+## 8. Measured cost
+
+| Quantity | Value | Source |
+|---|---|---|
+| Rate of `certified` over plain Lorenzo, 256 x 256 power-law field (slope -3), block 16, eps 1e-3 of the range, tau 0.01 eps W | 1.0468 (205400 / 196216 bits) with beta auto (chose 0.05); 1.0686, 1.0529, 1.0468, 1.0471 for fixed beta 0.02, 0.035, 0.05, 0.08 | engine-certify-2026-12-18, Second round, 2026-12-18; finding F16 |
+| The same ratio with region-level refinement (first design) | 1.1484 (225328 / 196216 bits) | engine-certify-2026-12-18, D3 |
+| Values refined at beta 0.05 | 198 values in 40 regions | engine-certify-2026-12-18, Second round |
+| On the turbulent radiative layer case, 36 held-out fields (before the anchor) | 2.59, 1.37, 1.20 times Lorenzo at eps 1e-2, 1e-3, 1e-4 | finding F20 (data of CAOS_Tesela commit c9c52f9), 2026-12-18 |
+| Largest error over eps and largest integral error over tau, production path | 0.993 and 0.888 (before the anchor); 0.9997 and 0.9884 (anchor on six fields) | engine-certify and engine-anchor reports |
+
+The probes behind the design (finding F11, 2026-12-18) found 2 to 3 percent of rate overhead for 16 x 16 and 32 x 32
+regions on synthetic power-law fields, against about one bit per value for halving the quantization step. On the real
+turbulent radiative layer fields the overhead is larger (F20) and the measured matrix of the product reports it per case.
+
+Sources: `teselado/certify.py` (module and class docstrings, `_solve_k1`, `_newton_region`, `_mark_region`, `_Plan`),
+`teselado/conserve_baselines.py`, `teselado/learned/project.py`, the unit reports engine-certify, engine-anchor and
+engine-platforms of 2026-12-18, findings F11, F16, F17, F18, F20 of `plans/tesela/findings.md`, and the product design
+document (`docs/design/SDD.md`, the section on the product's own methods, which states the projection and its bound).

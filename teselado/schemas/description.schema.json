@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "description.schema.json",
+  "title": "DescriptionHeader",
+  "description": "The JSON header of a teselado description container (contract description 1.1.0). The container is the 4-byte magic TSD1, the header length as an unsigned 32-bit little-endian integer, the header as canonical UTF-8 JSON (sorted keys, separators ',' and ':'), then the streams concatenated in header order. The header holds only what is fixed by the codec, its parameters, the domain and the bound; everything that varies per field travels in a stream, so payload_bits is the rate of the field. Rules the schema cannot state, checked by teselado.description.Description.from_bytes and the engine tests: stream offsets start at 0 and are contiguous in order; the sum of stream bytes times 8 equals payload_bits; prefix levels strictly increase, their stream counts and bits do not decrease and their bounds do not increase; every prefix's streams count is at most the number of streams; domain.n_values equals the product of domain.shape when a shape is given; a stream that carries crc32 is refused when the CRC-32 of its bytes differs. crc32 and the offsets are integrity and layout fields, not information about the field, and stay out of payload_bits like the rest of the header.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "codec", "domain", "value", "bound", "conservation", "streams", "prefixes", "payload_bits"],
+  "properties": {
+    "schema": { "const": "teselado.description/v1" },
+    "codec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "engine_version", "params"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The registry id of the codec that wrote the description." },
+        "engine_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The teselado version that wrote it." },
+        "params": { "type": "object", "description": "The codec parameters fixed for every field of a case (patch size, order, codebook id); never a per-field value." }
+      }
+    },
+    "domain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "n_values", "sha256"],
+      "properties": {
+        "kind": { "enum": ["grid", "latlon", "mesh2d", "pointcloud"] },
+        "shape": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 3, "description": "The array shape for grid and latlon domains; absent for meshes and point clouds." },
+        "n_values": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The content hash of the domain (kind, shape, spacing, coordinates, connectivity, weights), so a description is never decoded on another domain." }
+      }
+    },
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dtype", "min", "max"],
+      "properties": {
+        "dtype": { "enum": ["float32", "float64"], "description": "The dtype of the source field and of the decoded field." },
+        "min": { "type": "number" },
+        "max": { "type": "number" }
+      }
+    },
+    "bound": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["norm", "eps", "eps_rel"],
+      "properties": {
+        "norm": { "const": "linf" },
+        "eps": { "type": "number", "exclusiveMinimum": 0, "description": "The absolute pointwise bound: every decoded value is within eps of the source value." },
+        "eps_rel": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "eps divided by the reference range the caller chose (a case's value range), or null when the caller gave an absolute bound." }
+      }
+    },
+    "conservation": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tau", "regions", "n_regions", "weights"],
+          "properties": {
+            "tau": { "type": "number", "exclusiveMinimum": 0, "description": "The absolute tolerance on every region integral: the weighted sum of the decoded values over a region is within tau of that of the source." },
+            "regions": { "enum": ["leaves", "blocks", "given"], "description": "The regions are the leaves of the description's tessellation, fixed blocks of the domain, or a partition the caller gave." },
+            "n_regions": { "type": "integer", "minimum": 1 },
+            "weights": { "enum": ["cell-volume", "cos-latitude", "lumped-area", "given"], "description": "The quadrature weights of the integrals." }
+          }
+        }
+      ]
+    },
+    "streams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "role", "coder", "offset", "bytes", "count"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]*$" },
+          "role": { "enum": ["tree", "symbols", "residual", "escapes", "side", "lossless", "external", "prefix"] },
+          "coder": { "enum": ["ans-static", "raw", "zstd", "external"], "description": "ans-static: a static-model asymmetric numeral system stream with its symbol table in front; raw: little-endian fixed-width values; zstd: a zstandard frame; external: the bytes of another codec (SZ3, ZFP, SPERR)." },
+          "offset": { "type": "integer", "minimum": 0, "description": "Byte offset from the first byte after the header." },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "count": { "type": "integer", "minimum": 0, "description": "The number of symbols or values the stream holds." },
+          "crc32": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Since 1.1.0: the CRC-32 (ISO-HDLC, zlib.crc32) of the stream bytes; written by every encoder from 0.1.0, optional for readers so 1.0.0 headers still read." }
+        }
+      }
+    },
+    "prefixes": {
+      "type": "array",
+      "description": "The progressive prefixes of the description, coarse to fine; empty when the description is not progressive.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["level", "streams", "bits", "bound"],
+        "properties": {
+          "level": { "type": "integer", "minimum": 0 },
+          "streams": { "type": "integer", "minimum": 1, "description": "How many leading streams the prefix needs." },
+          "bits": { "type": "integer", "minimum": 0, "description": "The payload bits of those streams." },
+          "bound": { "type": "number", "minimum": 0, "description": "The certified pointwise bound of the field decoded from the prefix alone." }
+        }
+      }
+    },
+    "payload_bits": { "type": "integer", "minimum": 0, "description": "Eight times the sum of the stream bytes: the rate of the field, header excluded." }
+  }
+}

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 470" width="880" height="470" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <title>teselado pipeline: encode, verify, container, decode, project</title>
+  <desc>The encode path with verify and escape, the container, and the decode path with the certified projection.</desc>
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0 L10 4 L0 8 z" fill="#8b949e"/></marker>
+  </defs>
+  <rect width="880" height="470" fill="#0d1117"/>
+  <text x="440" y="30" text-anchor="middle" font-size="20" font-weight="700" fill="#e6edf3">From a field to a description and back</text>
+
+  <text x="24" y="62" font-size="13" font-weight="700" fill="#79c0ff">ENCODE</text>
+  <rect x="24" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
+  <text x="99" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">field + domain</text>
+  <text x="99" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">eps (and tau)</text>
+  <rect x="204" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
+  <text x="279" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">predict</text>
+  <text x="279" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">codec streams (_encode)</text>
+  <rect x="384" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
+  <text x="459" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">quantize residual</text>
+  <text x="459" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">bins of width 2 eps, ANS</text>
+  <rect x="564" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#d29922" stroke-width="2"/>
+  <text x="639" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">verify</text>
+  <text x="639" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">decode in process, check eps</text>
+  <rect x="744" y="72" width="116" height="62" rx="6" fill="#161b22" stroke="#d29922" stroke-width="2"/>
+  <text x="802" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">escapes</text>
+  <text x="802" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">exact values</text>
+  <path d="M174 103 L204 103" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M354 103 L384 103" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M534 103 L564 103" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M714 103 L744 103" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="24" y="168" width="832" height="86" rx="8" fill="#111a2b" stroke="#3fb950" stroke-width="2"/>
+  <text x="40" y="192" font-size="13" font-weight="700" fill="#56d364">CONTAINER</text>
+  <rect x="40" y="204" width="70" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
+  <text x="75" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">TSD1</text>
+  <rect x="118" y="204" width="86" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
+  <text x="161" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">len(header)</text>
+  <rect x="212" y="204" width="270" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
+  <text x="347" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">header: canonical JSON, schema 1.1.0</text>
+  <rect x="490" y="204" width="110" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
+  <text x="545" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">stream 1</text>
+  <rect x="608" y="204" width="110" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
+  <text x="663" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">stream 2 ...</text>
+  <rect x="726" y="204" width="120" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
+  <text x="786" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">escapes</text>
+  <path d="M639 134 L639 168" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+
+  <text x="24" y="290" font-size="13" font-weight="700" fill="#ffa657">DECODE</text>
+  <rect x="24" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
+  <text x="99" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">from_bytes</text>
+  <text x="99" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">schema, CRC-32, rules</text>
+  <rect x="204" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
+  <text x="279" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">check</text>
+  <text x="279" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">codec id, domain hash</text>
+  <rect x="384" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
+  <text x="459" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">reconstruct v0</text>
+  <text x="459" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">prediction + residual</text>
+  <rect x="564" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
+  <text x="639" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">escapes</text>
+  <text x="639" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">exact values restored</text>
+  <rect x="744" y="300" width="116" height="62" rx="6" fill="#161b22" stroke="#bc8cff" stroke-width="2"/>
+  <text x="802" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">project</text>
+  <text x="802" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">certified only</text>
+  <path d="M174 331 L204 331" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M354 331 L384 331" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M534 331 L564 331" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M714 331 L744 331" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M99 254 L99 300" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="24" y="390" width="832" height="66" rx="8" fill="#161b22" stroke="#30363d"/>
+  <text x="40" y="412" font-size="12" fill="#e6edf3">Pointwise bound: |decoded - source| at most eps at every value, verified at encode, also after the cast to the source dtype.</text>
+  <text x="40" y="432" font-size="12" fill="#e6edf3">Certified codecs add: v = v0 + clip(lambda, -b, b) per region, so the bound holds whatever lambda a platform computes.</text>
+  <text x="40" y="450" font-size="12" fill="#e6edf3">The region integrals are within tau when every region is feasible; the encoder refines the regions that are not.</text>
+</svg>

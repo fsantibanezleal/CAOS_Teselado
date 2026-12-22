@@ -1,0 +1,1157 @@
+"""Certified conservative recovery: a pointwise bound and region integrals that hold on every decoder platform.
+
+An error-bounded base codec holds ``|v - u| <= eps_q`` but not the integral of a quantity over a region. The
+``certified`` codec wraps any registered base codec as follows.
+
+* The region integrals ``m_k = sum_{i in k} w_i u_i`` are quantized with step ``2 tau'`` and transmitted
+  (``tau' = tau`` less the margin that the decoder tolerance ``delta`` and the arithmetic guards need).
+* The base runs at ``eps_q = eps - b - delta - slack`` with ``b = beta * eps``.
+* The decoder projects the base reconstruction ``v0`` onto the integral constraints inside a box of half-width ``b``
+  around it: ``v_i = v0_i + clip(lambda_k, -b_i, b_i)`` with ``sum_{i in k} w_i clip(lambda_k, -b_i, b_i) = r_k`` and
+  ``r_k = m_hat_k - sum_{i in k} w_i v0_i``. Whatever multiplier a platform computes, the clip keeps
+  ``|v_i - v0_i| <= b``, so ``|v_i - u_i| <= eps_q + b + delta <= eps``; the integrals are exact whenever the region
+  is feasible (``|r_k| <= sum_{i in k} w_i b_i - delta W_k``).
+* The encoder makes every region feasible by local refinement: levels 1 to 3 re-code the residual ``u - v0`` of the
+  region at ``eps_q / 4**level``; a region that is still infeasible stores its values exactly (level 4).
+* Before returning, the encoder decodes in the same process and checks the bound and every integral; a failure raises
+  RuntimeError naming the value or the region.
+
+With ``functionals=3`` the constraints are the integral and the two first moments about the weighted centroid
+(``phi = (1, x - xbar_k, y - ybar_k)`` on the first two coordinates of ``domain.points()``); the moment functionals use
+the tolerance ``tau' L_k`` with ``L_k = sqrt(sum_i w_i ((x_i - xbar)**2 + (y_i - ybar)**2) / W_k)`` the weighted
+radius of region k (1 when the region is a single point), and are quantized with step ``2 tau' L_k``.
+
+With ``anchor="means"`` the description first carries the region means quantized with step ``2 b``; the base codec
+then codes the field minus that piecewise-constant anchor, so the description no longer pays for the base codec's
+frozen errors on a near-constant background. ``anchor="auto"`` keeps whichever of ``"none"`` and ``"means"`` is smaller.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+from typing import Any, Callable
+
+import numpy as np
+
+from teselado.codecs.base import Codec, EscapeCoder, check_input, get, register
+from teselado.description import Description, DescriptionError, StreamSpec, make_description, make_header
+from teselado.domain import Domain
+from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
+from teselado.tree import KdTree
+
+_EPS64 = 2.220446049250313e-16
+_WEIGHTS_KIND = {"grid": "cell-volume", "latlon": "cos-latitude", "mesh2d": "lumped-area", "pointcloud": "given"}
+AUTO_BETAS = (0.02, 0.035, 0.05, 0.08)  # the box shares the encoder tries when beta is "auto"
+MAX_LEVEL = 3  # refinement levels 1..3; level 4 in the ``refine`` stream marks a region stored exactly
+EXACT = MAX_LEVEL + 1
+
+
+# regions -----------------------------------------------------------------------------------------------------------
+def regions_for(domain: Domain, kind: str = "blocks", block: int = 16, labels=None) -> tuple[np.ndarray, int]:
+    """Labels (int64, one per value) and the number of regions.
+
+    ``blocks`` (and ``leaves``, the same request): blocks of ``block`` cells per axis for grids and latitude-longitude
+    grids (C order of the blocks), the leaves of ``KdTree(points, leaf_size=block * block)`` for meshes and point
+    clouds. ``given``: the caller's labels, validated to be integers 0..R-1 with every region non-empty.
+    """
+    if kind not in ("blocks", "leaves", "given"):
+        raise ValueError(f"regions must be 'blocks', 'leaves' or 'given', got {kind!r}")
+    n = domain.n_values
+    if kind == "given":
+        if labels is None:
+            raise ValueError("regions 'given' needs the labels")
+        lab = np.asarray(labels)
+        if lab.dtype.kind not in "iu":
+            raise ValueError(f"labels must be integers, got {lab.dtype}")
+        if lab.size != n:
+            raise ValueError(f"labels have {lab.size} entries, the domain has {n} values")
+        lab = lab.reshape(-1).astype(np.int64)
+        if lab.min() < 0:
+            raise ValueError("labels must be non-negative")
+        count = int(lab.max()) + 1
+        empty = np.flatnonzero(np.bincount(lab, minlength=count) == 0)
+        if empty.size:
+            raise ValueError(f"labels must cover 0..{count - 1}; region {int(empty[0])} is empty")
+        return lab, count
+    if labels is not None:
+        raise ValueError("labels are only used with regions 'given'")
+    block = int(block)
+    if block < 1:
+        raise ValueError(f"block must be at least 1, got {block}")
+    if domain.kind in ("grid", "latlon"):
+        shape = tuple(domain.shape)
+        nb = tuple(-(-s // block) for s in shape)
+        idx = np.unravel_index(np.arange(n, dtype=np.int64), shape)
+        lab = np.ravel_multi_index(tuple(i // block for i in idx), nb).astype(np.int64)
+        return lab, int(np.prod(nb))
+    leaves = KdTree(domain.points(), leaf_size=block * block).leaves()
+    lab = np.empty(n, dtype=np.int64)
+    for k, leaf in enumerate(leaves):
+        lab[leaf] = k
+    return lab, len(leaves)
+
+
+def _moments(phi: np.ndarray, w: np.ndarray, labels: np.ndarray, n_regions: int, v: np.ndarray) -> np.ndarray:
+    """``sum_{i in k} w_i phi_j(x_i) v_i`` as an (R, K) array."""
+    out = np.empty((n_regions, phi.shape[1]), dtype=np.float64)
+    for j in range(phi.shape[1]):
+        out[:, j] = np.bincount(labels, weights=w * phi[:, j] * v, minlength=n_regions)
+    return out
+
+
+def _functionals(coords, w, labels, n_regions, k_func):
+    """(phi (n, K), L (R,)): the functionals of every value and the weighted radius of every region."""
+    n = w.size
+    if k_func == 1:
+        return np.ones((n, 1), dtype=np.float64), np.ones(n_regions, dtype=np.float64)
+    if k_func != 3:
+        raise ValueError(f"functionals must be 1 or 3, got {k_func}")
+    if coords is None:
+        raise ValueError("functionals=3 needs the coordinates of the values")
+    c = np.asarray(coords, dtype=np.float64)
+    if c.ndim != 2 or c.shape[0] != n or c.shape[1] < 2:
+        raise ValueError("functionals=3 needs coordinates of shape (n, d) with d >= 2 (the domain needs two axes)")
+    wk = np.bincount(labels, weights=w, minlength=n_regions)
+    safe = np.where(wk > 0, wk, 1.0)
+    xb = np.bincount(labels, weights=w * c[:, 0], minlength=n_regions) / safe
+    yb = np.bincount(labels, weights=w * c[:, 1], minlength=n_regions) / safe
+    dx, dy = c[:, 0] - xb[labels], c[:, 1] - yb[labels]
+    rad = np.sqrt(np.bincount(labels, weights=w * (dx * dx + dy * dy), minlength=n_regions) / safe)
+    rad = np.where(rad > 0, rad, 1.0)
+    return np.stack([np.ones(n), dx, dy], axis=1), rad
+
+
+# projection --------------------------------------------------------------------------------------------------------
+def _solve_k1(r: np.ndarray, w: np.ndarray, labels: np.ndarray, n_regions: int, box: np.ndarray) -> np.ndarray:
+    """Per region the lambda with ``sum w clip(lambda, -b, b) = r`` (saturating at the box edge when out of reach).
+
+    Exact: for ``r >= 0`` the root ``mu`` solves ``sum w min(mu, b) = |r|``, a piecewise linear function whose
+    breakpoints are the sorted ``b``; the segment holding the root comes from one cumulative sum over the values
+    sorted by (region, b), with no loop over regions or values.
+    """
+    sign = np.where(r < 0, -1.0, 1.0)
+    t = np.abs(r)
+    order = np.lexsort((box, labels))
+    lab, b, ww = labels[order], box[order], w[order]
+    counts = np.bincount(labels, minlength=n_regions)
+    starts = np.cumsum(counts) - counts
+    wtot = np.bincount(labels, weights=w, minlength=n_regions)
+    cw, cwb = np.cumsum(ww), np.cumsum(ww * b)
+    off_w = np.where(starts > 0, cw[np.maximum(starts - 1, 0)], 0.0)
+    off_b = np.where(starts > 0, cwb[np.maximum(starts - 1, 0)], 0.0)
+    wc = cw - off_w[lab]  # weight of the entries up to and including this one, within its region
+    a = cwb - off_b[lab]
+    f = a + b * (wtot[lab] - wc)  # f(mu) at the breakpoint b_j
+    hit = np.flatnonzero(f >= t[lab])
+    mu = np.zeros(n_regions, dtype=np.float64)
+    reached = np.zeros(n_regions, dtype=bool)
+    if hit.size:
+        regions, first = np.unique(lab[hit], return_index=True)
+        j = hit[first]
+        has_prev = j > starts[regions]
+        jp = np.maximum(j - 1, 0)
+        f_prev = np.where(has_prev, f[jp], 0.0)
+        b_prev = np.where(has_prev, b[jp], 0.0)
+        wc_prev = np.where(has_prev, wc[jp], 0.0)
+        slope = wtot[regions] - wc_prev
+        step = np.where(slope > 0, (t[regions] - f_prev) / np.where(slope > 0, slope, 1.0), 0.0)
+        mu[regions] = np.minimum(b_prev + np.maximum(step, 0.0), b[j])
+        reached[regions] = True
+    last = np.flatnonzero(counts > 0)
+    top = np.zeros(n_regions, dtype=np.float64)
+    top[last] = b[starts[last] + counts[last] - 1]  # the largest box of the region
+    mu = np.where(reached, mu, top)
+    return sign * mu
+
+
+def _newton_region(P, ww, bb, r, max_iter=50):
+    """Semismooth Newton with Armijo backtracking on one region; returns (lambda, scaled residual, iterations)."""
+    k_func = P.shape[1]
+    scale = (ww * bb) @ np.abs(P)
+    scale = np.where(scale > 0, scale, 1.0)
+    wk = float(ww.sum())
+    lam = np.zeros(k_func)
+
+    def resid(lm):
+        return P.T @ (ww * np.clip(P @ lm, -bb, bb)) - r
+
+    g = resid(lam)
+    nrm = float(np.max(np.abs(g) / scale))
+    it = 0
+    while it < max_iter and nrm > 1e-12:
+        it += 1
+        active = np.abs(P @ lam) < bb
+        pa = P[active]
+        jac = (pa.T * ww[active]) @ pa + 1e-12 * wk * np.eye(k_func)
+        try:
+            d = np.linalg.solve(jac, g)
+        except np.linalg.LinAlgError:
+            d = np.linalg.lstsq(jac, g, rcond=None)[0]
+        alpha = 1.0
+        accepted = False
+        while alpha > 1e-10:
+            new = lam - alpha * d
+            gn = resid(new)
+            nn = float(np.max(np.abs(gn) / scale))
+            if nn <= (1.0 - 1e-4 * alpha) * nrm:
+                accepted = True
+                break
+            alpha *= 0.5
+        if not accepted:
+            break
+        lam, g, nrm = new, gn, nn
+    return lam, nrm, it
+
+
+def _solve_newton(phi, w, labels, n_regions, box, r):
+    order = np.argsort(labels, kind="stable")
+    counts = np.bincount(labels, minlength=n_regions)
+    ends = np.cumsum(counts)
+    lam = np.zeros((n_regions, phi.shape[1]))
+    res = np.zeros(n_regions)
+    iters = 0
+    for k in range(n_regions):
+        if counts[k] == 0:
+            continue
+        sl = order[ends[k] - counts[k] : ends[k]]
+        lam[k], res[k], it = _newton_region(phi[sl], w[sl], box[sl], r[k])
+        iters = max(iters, it)
+    return lam, res, iters
+
+
+def _check_projection_inputs(v0, w, labels, n_regions, targets, box, k_func):
+    v0 = np.asarray(v0, dtype=np.float64).reshape(-1)
+    w = np.asarray(w, dtype=np.float64).reshape(-1)
+    labels = np.asarray(labels).reshape(-1)
+    box = np.asarray(box, dtype=np.float64).reshape(-1)
+    targets = np.asarray(targets, dtype=np.float64)
+    if targets.ndim == 1:
+        targets = targets[:, None]
+    n = v0.size
+    if not (w.size == n and labels.size == n and box.size == n):
+        raise ValueError("v0, w, labels and box must have the same length")
+    if targets.shape != (n_regions, k_func):
+        raise ValueError(f"targets must have shape ({n_regions}, {k_func}), got {targets.shape}")
+    if box.size and box.min() < 0:
+        raise ValueError("box half-widths must be non-negative")
+    return v0, w, labels.astype(np.int64, copy=False), targets, box
+
+
+def project(
+    v0, w, labels, n_regions, targets, box, functionals=1, coords=None, _perturb: Callable | None = None
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Project ``v0`` onto the functionals ``targets`` (R, K) of every region inside the box.
+
+    ``v = v0 + clip(phi^T lambda_k, -box, box)`` with ``lambda_k`` the root of the region's functional equations: the
+    KKT point of ``min sum w (v - v0)**2`` under the constraints and the box. K = 1 is solved exactly and vectorised
+    over regions; K = 3 by semismooth Newton (at most 50 iterations, scaled tolerance 1e-12). A region whose target
+    is out of reach saturates at the box edge. Returns ``(v, lambda (R, K), iterations)``; ``_perturb`` is a test hook
+    called as ``_perturb("lambda", lam)`` before the multiplier is applied.
+    """
+    v0, w, labels, targets, box = _check_projection_inputs(v0, w, labels, n_regions, targets, box, functionals)
+    phi, _ = _functionals(coords, w, labels, n_regions, functionals)
+    r = targets - _moments(phi, w, labels, n_regions, v0)
+    if functionals == 1:
+        lam = _solve_k1(r[:, 0], w, labels, n_regions, box)[:, None]
+        iters = 1
+    else:
+        lam, _, iters = _solve_newton(phi, w, labels, n_regions, box, r)
+    if _perturb is not None:
+        lam = np.asarray(_perturb("lambda", lam), dtype=np.float64)
+    shift = np.clip(np.einsum("ij,ij->i", phi, lam[labels]), -box, box)
+    return v0 + shift, lam, int(iters)
+
+
+def feasible(v0, w, labels, n_regions, targets, box, delta, functionals=1, coords=None) -> np.ndarray:
+    """Boolean mask of the regions whose targets the projection reaches with a margin of ``delta`` on every box.
+
+    A region is feasible when the projection with every positive half-width reduced by ``delta`` still meets the
+    targets; for K = 1 that is ``|r_k| <= sum_{i in k} w_i max(b_i - delta, 0)`` for the positive ``b_i``.
+    """
+    v0, w, labels, targets, box = _check_projection_inputs(v0, w, labels, n_regions, targets, box, functionals)
+    box_eff = np.where(box > 0, np.maximum(box - float(delta), 0.0), 0.0)
+    phi, _ = _functionals(coords, w, labels, n_regions, functionals)
+    r = targets - _moments(phi, w, labels, n_regions, v0)
+    if functionals == 1:
+        cap = np.bincount(labels, weights=w * box_eff, minlength=n_regions)
+        return np.abs(r[:, 0]) <= cap
+    _, res, _ = _solve_newton(phi, w, labels, n_regions, box_eff, r)
+    return res <= 1e-9
+
+
+# parameters and budget ---------------------------------------------------------------------------------------------
+def _make_base(base: str, base_params: dict[str, Any]) -> Codec:
+    """An instance of the base codec. A trained base's ``state_sha256`` is a record, not a constructor parameter: it is
+    checked by the base itself at decode, against the state its instance holds."""
+    return get(base, **{k: v for k, v in base_params.items() if k != "state_sha256"})
+
+
+def _with_state(params: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]:
+    out = dict(params)
+    if given.get("state_sha256") is not None:
+        out["state_sha256"] = given["state_sha256"]
+    return out
+
+
+def _wrapper_prefixes(base_prefixes, anchor_specs) -> list[dict[str, Any]]:
+    """The base's prefixes as the wrapper's: the anchor stream, when there is one, leads, so each prefix needs one
+    stream more and its bits grow by the anchor's. The base's bound still holds: the anchor adds back exactly what the
+    base was given to subtract."""
+    lead = len(anchor_specs)
+    bits = 8 * sum(len(sp.data) for sp in anchor_specs)
+    return [{**p, "streams": p["streams"] + lead, "bits": p["bits"] + bits} for p in base_prefixes]
+
+
+def _codec_class(codec_id: str):
+    """The registered codec class of an id, or None."""
+    try:
+        return type(get(codec_id))
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def _take(params: dict[str, Any], name: str, default: Any) -> Any:
+    return params.pop(name, default)
+
+
+def _num(value: Any, name: str, *, lo: float | None = None, hi: float | None = None, strict_lo=False, strict_hi=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    v = float(value)
+    if lo is not None and (v <= lo if strict_lo else v < lo):
+        raise ValueError(f"{name} must be {'above' if strict_lo else 'at least'} {lo}, got {v}")
+    if hi is not None and (v >= hi if strict_hi else v > hi):
+        raise ValueError(f"{name} must be {'below' if strict_hi else 'at most'} {hi}, got {v}")
+    return v
+
+
+def _int(value: Any, name: str, lo: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < lo:
+        raise ValueError(f"{name} must be an integer of at least {lo}, got {value!r}")
+    return int(value)
+
+
+def _slacks(dtype: np.dtype, vmin: float, vmax: float, eps: float, delta: float, n_max: int) -> tuple[float, float]:
+    """(value slack, integral slack per unit weight) beyond ``delta``: the rounding to the source dtype and the
+    arithmetic of the projection and of the integrals, so the guarantees survive float arithmetic."""
+    mag = max(abs(vmin), abs(vmax)) + eps
+    cast = 2.0**-24 * mag if dtype == np.dtype("float32") else 0.0
+    return cast + 8 * _EPS64 * mag, cast + (n_max + 8) * _EPS64 * mag
+
+
+def _default_delta(eps: float, span: float) -> float:
+    # The brief gives min(1e-6 span, 0.01 eps); with tau = 0.01 eps W_k that equals tau / W at eps = 1e-4 span and the
+    # tolerance condition tau > delta W fails, so the cap on eps is 1e-3 (recorded in the engine report).
+    return min(1e-6 * span, 1e-3 * eps)
+
+
+class _Plan:
+    """Everything the encoder and the decoder derive identically from the header and the domain."""
+
+    def __init__(self, params, domain, dtype, vmin, vmax, eps, tau, labels, kind, *, beta=0.0, boxed=True):
+        self.domain, self.dtype, self.eps, self.tau = domain, dtype, float(eps), float(tau)
+        self.kind = kind
+        self.labels, self.n_regions = regions_for(domain, kind, params["block"], labels)
+        self.w = domain.weights()
+        self.wk = np.bincount(self.labels, weights=self.w, minlength=self.n_regions)
+        if not (self.wk > 0).all():
+            raise ValueError(f"region {int(np.flatnonzero(self.wk <= 0)[0])} has no positive weight")
+        self.w_max = float(self.wk.max())
+        self.counts = np.bincount(self.labels, minlength=self.n_regions)
+        self.n_max = int(self.counts.max())
+        self.order = np.argsort(self.labels, kind="stable")  # the values of region k, ascending, from starts[k]
+        self.starts = np.cumsum(self.counts) - self.counts
+        self.delta = float(params["delta"])
+        self.k_func = int(params.get("functionals", 1))
+        self.b = beta * self.eps if boxed else 0.0
+        self.slack_val, self.slack_int = _slacks(dtype, vmin, vmax, self.eps, self.delta, self.n_max)
+        self.eps_q = self.eps - self.b - self.delta - self.slack_val if boxed else self.eps
+        if boxed and not self.eps_q > 0:
+            raise ValueError(
+                f"eps must exceed the box (beta*eps = {self.b:.3g}) plus the decoder tolerance and the arithmetic "
+                f"guards ({self.delta + self.slack_val:.3g}); lower beta or delta"
+            )
+        self.tau_p = self.tau - (self.delta + self.slack_int) * self.w_max
+        if not self.tau_p > 0:
+            raise ValueError(
+                f"tau {self.tau:.3g} must exceed the decoder tolerance times the largest region weight "
+                f"(delta {self.delta:.3g} + guards {self.slack_int:.3g}) * {self.w_max:.3g}; raise tau or lower delta"
+            )
+        coords = domain.points() if self.k_func == 3 else None
+        self.phi, self.rad = _functionals(coords, self.w, self.labels, self.n_regions, self.k_func)
+        self.coords = coords
+        scale = np.stack([np.ones(self.n_regions)] + [self.rad] * (self.k_func - 1), axis=1)
+        self.steps = 2.0 * self.tau_p * scale  # (R, K): quantization step of every functional
+        self.tol = self.tau_p * scale
+
+    def moments(self, v):
+        return _moments(self.phi, self.w, self.labels, self.n_regions, v)
+
+
+def _cat(parts) -> np.ndarray:
+    return np.concatenate(parts).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
+
+
+def _check_codes(m, steps):
+    scaled = np.abs(m / steps)
+    if scaled.size and not float(scaled.max()) <= 2.0**52:
+        raise ValueError("tau is too small for the integrals of this field to be coded in float64")
+    return np.rint(m / steps).astype(np.int64)
+
+
+def _pack_targets(q: np.ndarray, pred: np.ndarray | None, mode: str) -> StreamSpec:
+    sym = q - pred if mode == "base" else np.diff(q, axis=0, prepend=0)
+    return StreamSpec("targets", "side", "ans-static", int(sym.size), encode_ints(sym.reshape(-1)))
+
+
+def _unpack_targets(data: bytes, n_regions: int, k_func: int, pred: np.ndarray, mode: str) -> np.ndarray:
+    sym = decode_ints(data, n_regions * k_func).reshape(n_regions, k_func)
+    return sym + pred if mode == "base" else np.cumsum(sym, axis=0, dtype=np.int64)
+
+
+class _AnchorRefused(ValueError):
+    """The mean anchor cannot be built for this input (``anchor="auto"`` then skips it)."""
+
+
+def _anchor_shape(domain: Domain, kind: str, block: int) -> tuple[int, ...] | None:
+    """The block-grid shape (1D to 3D) when the regions are the C-order blocks of a grid, else None."""
+    if kind == "blocks" and domain.kind in ("grid", "latlon") and 1 <= len(domain.shape) <= 3:
+        return tuple(-(-int(s) // int(block)) for s in domain.shape)
+    return None
+
+
+def _anchor_symbols(a: np.ndarray, nb: tuple[int, ...] | None) -> np.ndarray:
+    """Anchor codes minus their prediction: the Lorenzo predictor of the block grid with zeros outside it (the
+    difference along every axis), or the difference along the region order."""
+    if nb is None:
+        return np.diff(a, prepend=0)
+    g = a.reshape(nb)
+    for axis in range(g.ndim):
+        g = np.diff(g, axis=axis, prepend=0)
+    return g.reshape(-1)
+
+
+def _anchor_codes(sym: np.ndarray, nb: tuple[int, ...] | None) -> np.ndarray:
+    """Inverse of :func:`_anchor_symbols`."""
+    if nb is None:
+        return np.cumsum(sym, dtype=np.int64)
+    g = sym.reshape(nb)
+    for axis in range(g.ndim):
+        g = np.cumsum(g, axis=axis, dtype=np.int64)
+    return g.reshape(-1)
+
+
+def _anchor_field(a: np.ndarray, labels: np.ndarray, step: float) -> np.ndarray:
+    """The piecewise-constant anchor ``m_i = a_{label(i)} * step`` in float64."""
+    return a[labels].astype(np.float64) * step
+
+
+def _weights_kind(domain: Domain) -> str:
+    return _WEIGHTS_KIND[domain.kind]
+
+
+def _labels_sha256(labels) -> str:
+    return hashlib.sha256(np.asarray(labels, dtype="<i8").tobytes()).hexdigest()
+
+
+class _Wrapper(Codec):
+    """Shared by the codecs that wrap a registered base codec: parameters, regions, base streams and the header."""
+
+    supports_conservation = True
+    _base_instance: Codec | None = None  # a trained base the caller supplied (see ``with_base``)
+
+    @classmethod
+    def with_base(cls, base: Codec, **params: Any):
+        """A codec over an existing base instance, for a base that carries trained state (a learned codec): the
+        description records the base's parameters, state hash included, and decoding checks them against this base."""
+        params.pop("base", None)
+        params.pop("base_params", None)
+        codec = cls(base=base.id, base_params=base.params, **params)
+        codec._base_instance = base
+        return codec
+
+    def _base_codec(self, params: dict[str, Any]) -> Codec:
+        inst = self._base_instance
+        if inst is not None and inst.id == params["base"]:
+            return inst
+        return _make_base(params["base"], params["base_params"])
+
+    @classmethod
+    def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
+        base = _take(params, "base", "lorenzo")
+        base_params = _take(params, "base_params", {})
+        regions = _take(params, "regions", "blocks")
+        block = _take(params, "block", 16)
+        delta = _take(params, "delta", None)
+        sha = _take(params, "labels_sha256", None)
+        out = cls._validate_own(params)  # pops the class's own keys; what remains is unknown
+        if params:
+            raise ValueError(f"unknown {cls.id} parameters {sorted(params)}")
+        if not isinstance(base, str) or not isinstance(base_params, dict):
+            raise ValueError("base must be a codec id and base_params a dict")
+        inst = _make_base(base, base_params)  # KeyError listing the available ids; ValueError on bad base parameters
+        if regions not in ("blocks", "leaves", "given"):
+            raise ValueError(f"regions must be 'blocks', 'leaves' or 'given', got {regions!r}")
+        out.update(
+            base=base,
+            base_params=_with_state(inst.params, base_params),
+            regions=regions,
+            block=_int(block, "block", 1),
+            delta=None if delta is None else _num(delta, "delta", lo=0.0),
+        )
+        if sha is not None:
+            out["labels_sha256"] = str(sha)
+        cls._finish_params(out, inst)
+        return out
+
+    @classmethod
+    def _validate_own(cls, params: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    @classmethod
+    def _finish_params(cls, out: dict[str, Any], base_inst: Codec) -> None:
+        return None
+
+    # helpers --------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _effective_regions(domain: Domain, regions: str) -> str:
+        if regions == "given":
+            return "given"
+        return "blocks" if domain.kind in ("grid", "latlon") else "leaves"
+
+    def _check_header(self, description: Description, domain: Domain):
+        h = description.header
+        if h["codec"]["id"] != self.id:
+            raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
+        if h["domain"]["sha256"] != domain.sha256():
+            raise DescriptionError("domain mismatch: the description was written on a different domain (hash differs)")
+        return h
+
+    @staticmethod
+    def _split_base(description: Description, domain: Domain, params, eps_base: float, prefixes=()):
+        """Rebuild the base codec's description from the ``base.*`` streams of ours.
+
+        Under ``anchor="means"`` the base coded the anchored residual: its header dtype and value range are the
+        ``anchor_base`` record of the codec params, not the outer header's."""
+        h = description.header
+        data = dict(description.streams)
+        specs = [
+            StreamSpec(e["name"][5:], e["role"], e["coder"], e["count"], data[e["name"]])
+            for e in h["streams"]
+            if e["name"].startswith("base.")
+        ]
+        if not specs:
+            raise DescriptionError("the description holds no base streams")
+        ab = params.get("anchor_base") if params.get("anchor") == "means" else None
+        if params.get("anchor") == "means" and ab is None:
+            raise DescriptionError("the description does not record the anchor's base header (anchor_base)")
+        value = ab if ab is not None else h["value"]
+        header = make_header(
+            codec_id=params["base"],
+            params=params["base_params"],
+            domain=domain,
+            dtype=value["dtype"],
+            value_min=value["min"],
+            value_max=value["max"],
+            eps=eps_base,
+            streams=specs,
+            prefixes=prefixes,
+        )
+        return Description(header, [(s.name, s.data) for s in specs])
+
+    @staticmethod
+    def _join_base(base_desc: Description) -> list[StreamSpec]:
+        data = dict(base_desc.streams)
+        return [
+            StreamSpec("base." + e["name"], e["role"], e["coder"], e["count"], data[e["name"]])
+            for e in base_desc.header["streams"]
+        ]
+
+    def _given_labels(self, params, labels):
+        if params["regions"] != "given":
+            return None
+        if labels is None:
+            raise ValueError("the description uses given regions: pass the labels to decode")
+        if params.get("labels_sha256") and _labels_sha256(labels) != params["labels_sha256"]:
+            raise ValueError("the labels differ from those the description was written with (hash differs)")
+        return labels
+
+    def _eps_rel(self, eps, eps_rel, value_range):
+        if eps_rel is None and value_range is not None:
+            span = float(value_range[1]) - float(value_range[0])
+            if span > 0:
+                return eps / span
+        return eps_rel
+
+    def _unused(self, *a, **k):
+        raise NotImplementedError(f"codec {self.id!r} encodes and decodes whole descriptions only")
+
+    _encode = _unused
+    _decode = _unused
+
+
+class _Conserving(_Wrapper):
+    """Base wrapper that transmits the quantized region functionals (``certified`` and ``lsq-projection``)."""
+
+    _boxed = False
+    _refines = False
+    _anchors = False  # True where the codec carries the ``anchor`` parameter
+
+    @classmethod
+    def _validate_own(cls, params):
+        k_func = _take(params, "functionals", 1)
+        mode = _take(params, "target_prediction", None)
+        out = {"functionals": k_func}
+        if k_func not in (1, 3) or isinstance(k_func, bool):
+            raise ValueError(f"functionals must be 1 or 3, got {k_func!r}")
+        if mode not in (None, "base", "neighbors"):
+            raise ValueError(f"target_prediction must be 'base' or 'neighbors', got {mode!r}")
+        out["target_prediction"] = mode
+        out.update(cls._validate_conserving(params))
+        return out
+
+    @classmethod
+    def _validate_conserving(cls, params):
+        return {}
+
+    @classmethod
+    def _finish_params(cls, out, base_inst):
+        if out["target_prediction"] is None:
+            out["target_prediction"] = "base" if getattr(type(base_inst), "bit_exact_decode", False) else "neighbors"
+
+    # stage hooks ----------------------------------------------------------------------------------------------
+    def _plan(self, params, domain, dtype, vmin, vmax, eps, tau, labels, kind):
+        beta = params.get("beta", 0.0)
+        return _Plan(params, domain, dtype, vmin, vmax, eps, tau, labels, kind, beta=beta, boxed=self._boxed)
+
+    def encode(
+        self, values, domain: Domain, eps: float, *, tau: float | None = None, delta: float | None = None,
+        eps_rel: float | None = None, value_range: tuple[float, float] | None = None, labels=None,
+    ) -> Description:
+        if tau is None:
+            raise ValueError(f"codec {self.id!r} needs tau, the tolerance on every region integral")
+        tau = _num(tau, "tau", lo=0.0, strict_lo=True)
+        x = check_input(values, domain, eps)
+        eps = float(eps)
+        vmin, vmax = float(x.min()), float(x.max())
+        params = dict(self._params)
+        span = (float(value_range[1]) - float(value_range[0])) if value_range is not None else vmax - vmin
+        if delta is None:
+            delta = params["delta"] if params["delta"] is not None else _default_delta(eps, span)
+        params["delta"] = _num(delta, "delta", lo=0.0)
+        kind = self._effective_regions(domain, params["regions"])
+        params["regions"] = kind
+        if kind == "given":
+            if labels is None:
+                raise ValueError("regions 'given' needs labels")
+            params["labels_sha256"] = _labels_sha256(labels)
+        betas = AUTO_BETAS if params.get("beta") == "auto" else [params.get("beta")]
+        auto_anchor = params.get("anchor") == "auto"
+        anchors = ("none", "means") if auto_anchor else [params.get("anchor")]
+        best = None
+        for beta in betas:  # "auto": the encoder keeps the trial with the fewest payload bits; a tie keeps the first
+            for anchor in anchors:
+                trial = dict(params)
+                if beta is not None:
+                    trial["beta"] = beta
+                if anchor is not None:
+                    trial["anchor"] = anchor
+                try:
+                    desc = self._encode_one(
+                        x, domain, eps, tau, trial, vmin, vmax, eps_rel, value_range, labels, kind
+                    )
+                except _AnchorRefused:
+                    if not auto_anchor:
+                        raise
+                    continue
+                if best is None or desc.payload_bits < best.payload_bits:
+                    best = desc
+        return best
+
+    def _encode_one(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
+        plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
+        xf = x.reshape(-1).astype(np.float64)
+        base = self._base_codec(params)
+        anchor_specs: list[StreamSpec] = []
+        edtype = x.dtype
+        if params.get("anchor") == "means":
+            m, anchor_specs = self._anchor(plan, params, xf, domain)
+            try:
+                base_desc = base.encode((xf - m).reshape(x.shape), domain, plan.eps_q)
+            except ValueError as exc:
+                raise _AnchorRefused(f"the base codec {params['base']!r} refuses float64 input: {exc}") from exc
+            hv = base_desc.header["value"]
+            params["anchor_base"] = {"dtype": hv["dtype"], "min": hv["min"], "max": hv["max"]}
+            edtype = np.dtype(hv["dtype"])
+            v0b = m + base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+        else:
+            base_desc = base.encode(x, domain, plan.eps_q)
+            v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+        esc, _ = EscapeCoder.decode(base_desc.stream("escapes"), edtype)
+        box = np.full(xf.size, plan.b, dtype=np.float64)
+        box[esc] = 0.0
+        q = _check_codes(plan.moments(xf), plan.steps)
+        mhat = q * plan.steps
+        mode = params["target_prediction"]
+        pred = _check_codes(plan.moments(v0b), plan.steps) if mode == "base" else None
+        specs = anchor_specs + self._join_base(base_desc) + [_pack_targets(q, pred, mode)]
+        if self._refines:
+            v0, box, refine_specs, n_exact = self._refine(plan, xf, v0b, box, mhat)
+            specs += refine_specs
+            params["exact_regions"] = n_exact
+        desc = make_description(
+            codec_id=self.id,
+            params=params,
+            domain=domain,
+            dtype=x.dtype.name,
+            value_min=vmin,
+            value_max=vmax,
+            eps=eps,
+            eps_rel=self._eps_rel(eps, eps_rel, value_range),
+            conservation={"tau": tau, "regions": kind, "n_regions": plan.n_regions, "weights": _weights_kind(domain)},
+            streams=specs,
+            prefixes=_wrapper_prefixes(base_desc.header["prefixes"], anchor_specs),
+        )
+        self._verify(desc, domain, x, plan, labels)
+        return desc
+
+    def _refine(self, plan, xf, v0b, box, mhat):
+        raise NotImplementedError
+
+    @staticmethod
+    def _anchor(plan, params, xf, domain):
+        """(anchor field, [anchor stream]) of the encoder: the region means at step ``2 b``, coded with prediction."""
+        step = 2.0 * plan.b
+        mu = np.bincount(plan.labels, weights=plan.w * xf, minlength=plan.n_regions) / plan.wk
+        scaled = np.abs(mu / step)
+        if scaled.size and not float(scaled.max()) <= 2.0**52:
+            raise _AnchorRefused("the region means are too large for the anchor step to be coded in float64")
+        a = np.rint(mu / step).astype(np.int64)
+        nb = _anchor_shape(domain, plan.kind, params["block"])
+        spec = StreamSpec("anchor", "side", "ans-static", int(a.size), encode_ints(_anchor_symbols(a, nb)))
+        return _anchor_field(a, plan.labels, step), [spec]
+
+    def _verify(self, desc, domain, x, plan, labels):
+        y = self.decode(desc, domain, labels=labels).reshape(-1).astype(np.float64)
+        xf = x.reshape(-1).astype(np.float64)
+        err = np.abs(y - xf)
+        if self._boxed:
+            bad = np.flatnonzero(~(err <= plan.eps))
+            if bad.size:
+                i = int(bad[0])
+                raise RuntimeError(
+                    f"pointwise bound violated at value {i} (region {int(plan.labels[i])}): "
+                    f"error {err[i]:.6g} > eps {plan.eps:.6g}"
+                )
+        self._check_integrals(plan, xf, y)
+
+    @staticmethod
+    def _check_integrals(plan, xf, y):
+        d = plan.moments(y - xf)
+        lim = plan.tau * (np.stack([np.ones(plan.n_regions)] + [plan.rad] * (plan.k_func - 1), axis=1))
+        bad = np.argwhere(~(np.abs(d) <= lim))
+        if bad.size:
+            k, j = int(bad[0][0]), int(bad[0][1])
+            raise RuntimeError(
+                f"region {k}: functional {j} is off by {abs(d[k, j]):.6g}, above its tolerance {lim[k, j]:.6g}"
+            )
+
+    # decode ---------------------------------------------------------------------------------------------------
+    def _prepare(self, description: Description, domain: Domain, labels):
+        """(header, validated parameters, plan, dtype) of a description, or DescriptionError."""
+        h = self._check_header(description, domain)
+        try:
+            raw = dict(h["codec"]["params"])
+            if self._anchors:
+                raw.setdefault("anchor", "none")  # descriptions written before the anchor existed
+            params = type(self)._validate_params(raw)
+        except ValueError as exc:
+            raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
+        given = self._given_labels(params, labels)
+        try:
+            if h["conservation"] is None:
+                raise DescriptionError("the description carries no conservation record")
+            if params["delta"] is None:
+                raise DescriptionError("the description does not record the decoder tolerance delta")
+            if params.get("beta") == "auto":
+                raise DescriptionError("the description does not record the box share beta the encoder chose")
+            if params.get("anchor") == "auto":
+                raise DescriptionError("the description does not record the anchor the encoder chose")
+            dtype = np.dtype(h["value"]["dtype"])
+            eps = float(h["bound"]["eps"])
+            tau = float(h["conservation"]["tau"])
+            plan = self._plan(params, domain, dtype, h["value"]["min"], h["value"]["max"], eps, tau, given,
+                              params["regions"])
+            if plan.n_regions != h["conservation"]["n_regions"]:
+                raise DescriptionError("the regions rebuilt from the domain differ in number from the description's")
+        except DescriptionError:
+            raise
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        return h, params, plan, dtype
+
+    def _reconstruct(self, description: Description, domain: Domain, labels, perturb, platform=None):
+        h, params, plan, dtype = self._prepare(description, domain, labels)
+        try:
+            data = dict(description.streams)
+            base = self._base_codec(params)
+            base_desc = self._split_base(description, domain, params, plan.eps_q)
+            v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+            edtype = dtype
+            if params.get("anchor") == "means":
+                if "anchor" not in data:
+                    raise DescriptionError("the anchor stream is missing")
+                nb = _anchor_shape(domain, plan.kind, params["block"])
+                a = _anchor_codes(decode_ints(data["anchor"], plan.n_regions), nb)
+                v0b = _anchor_field(a, plan.labels, 2.0 * plan.b) + v0b
+                edtype = np.dtype(params["anchor_base"]["dtype"])
+            if "base.escapes" not in data:
+                raise DescriptionError("the base.escapes stream is missing")
+            esc, _ = EscapeCoder.decode(data["base.escapes"], edtype)
+            if esc.size and esc.max() >= v0b.size:
+                raise DescriptionError("an escape index lies outside the domain")
+            box = np.full(v0b.size, plan.b, dtype=np.float64)
+            box[esc] = 0.0
+            mode = params["target_prediction"]
+            pred = _check_codes(plan.moments(v0b), plan.steps) if mode == "base" else None
+            if "targets" not in data:
+                raise DescriptionError("the targets stream is missing")
+            q = _unpack_targets(data["targets"], plan.n_regions, plan.k_func, pred, mode)
+            mhat = q * plan.steps
+            v0 = v0b
+            if self._refines:
+                v0, box = self._apply_refinement(plan, data, {e["name"]: e["count"] for e in h["streams"]}, v0b, box)
+            v0_in = v0 if perturb is None else np.asarray(perturb("v0", v0.copy()), dtype=np.float64)
+            if platform is None:
+                v, lam, iters = self._solve(plan, v0_in, box, mhat, perturb)
+            else:
+                v, lam, iters = self._solve(plan, v0_in, box, mhat, perturb, platform)
+        except DescriptionError:
+            raise
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        return {"plan": plan, "v0": v0, "box": box, "targets": mhat, "v": v, "lam": lam, "iterations": iters}
+
+    def _apply_refinement(self, plan, data, counts, v0b, box):
+        return v0b, box
+
+    def _solve(self, plan, v0, box, mhat, perturb):
+        raise NotImplementedError
+
+    def decode(self, description: Description, domain: Domain, *, labels=None, _perturb=None) -> np.ndarray:
+        st = self._reconstruct(description, domain, labels, _perturb)
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return st["v"].astype(st["plan"].dtype).reshape(want)
+
+
+@register
+class CertifiedCodec(_Conserving):
+    """``certified``: any base codec, plus a decoder-platform-independent pointwise bound and region integrals.
+
+    Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``beta`` (default ``"auto"``: the encoder tries
+    0.02, 0.035, 0.05 and 0.08 and keeps the smallest description; a number fixes it) the share of eps left to the
+    projection; ``anchor`` (default ``"auto"``): ``"none"`` codes the field with the base codec, ``"means"`` first
+    transmits the region means quantized at step ``2 beta eps`` and has the base code the field minus that
+    piecewise-constant anchor (in float64; the codec params then record ``anchor_base``, the base header's dtype and
+    value range), ``"auto"`` tries both for every beta and keeps the fewest payload bits, a tie keeping ``"none"``;
+    the decoder refuses ``"auto"`` and reads a description without ``anchor`` as ``"none"``; ``regions`` (``blocks``,
+    ``leaves`` or ``given``) and ``block`` (16); ``functionals`` (1 or 3); ``target_prediction`` (``base`` when the
+    base codec class has ``bit_exact_decode = True``, else ``neighbors``);
+    ``delta`` the decoder tolerance (default ``min(1e-6 * value_range, 1e-3 * eps)``).
+    ``encode(values, domain, eps, *, tau, delta=None, eps_rel=None, value_range=None, labels=None)`` needs ``tau``;
+    ``decode(description, domain, *, labels=None)`` needs the labels for ``given`` regions.
+
+    The description's streams, in order, are ``anchor`` (only with ``anchor="means"``: the anchor codes minus the
+    Lorenzo prediction over the block grid, or minus the previous region when the regions are not grid blocks),
+    ``base.<name>`` (every stream of the base description), ``targets`` (the quantized functionals, coded against the
+    base reconstruction or as differences along the regions), ``refine`` (one level per region, 0..3 refinement and 4
+    for a region stored exactly), ``refine.positions`` (the gaps between the refined values of a region) and
+    ``refine.residual`` (the refined residual codes followed by the exact values).
+    """
+
+    id = "certified"
+    _boxed = True
+    _refines = True
+    _anchors = True
+
+    @classmethod
+    def _validate_conserving(cls, params):
+        beta = _take(params, "beta", "auto")
+        exact = _take(params, "exact_regions", None)
+        anchor = _take(params, "anchor", "auto")
+        anchor_base = _take(params, "anchor_base", None)
+        if anchor not in ("none", "means", "auto"):
+            raise ValueError(f"anchor must be 'none', 'means' or 'auto', got {anchor!r}")
+        if beta == "auto":
+            out = {"beta": "auto"}
+        else:
+            out = {"beta": _num(beta, "beta", lo=0.0, hi=1.0, strict_lo=True, strict_hi=True)}
+        if exact is not None:
+            out["exact_regions"] = _int(exact, "exact_regions", 0)
+        out["anchor"] = anchor
+        if anchor_base is not None:
+            ok = isinstance(anchor_base, dict) and set(anchor_base) == {"dtype", "min", "max"}
+            if not ok or not isinstance(anchor_base["dtype"], str):
+                raise ValueError("anchor_base must be {'dtype', 'min', 'max'}")
+            out["anchor_base"] = {
+                "dtype": anchor_base["dtype"],
+                "min": _num(anchor_base["min"], "anchor_base min"),
+                "max": _num(anchor_base["max"], "anchor_base max"),
+            }
+        return out
+
+    # encoder side: refinement -----------------------------------------------------------------------------------
+    def _accepted(self, plan, v0, box, mhat, mom_true):
+        ok = feasible(v0, plan.w, plan.labels, plan.n_regions, mhat, box, plan.delta, plan.k_func, plan.coords)
+        g0 = plan.moments(v0)
+        if plan.k_func == 1:  # the projection moves the integral from sum w v0 toward m_hat, never past it
+            ok |= np.abs(g0[:, 0] - mom_true[:, 0]) <= plan.tol[:, 0]
+        else:
+            frozen = np.bincount(plan.labels, weights=(box > 0).astype(np.float64), minlength=plan.n_regions) == 0
+            ok |= frozen & (np.abs(g0 - mom_true) <= plan.tol).all(axis=1)
+        return ok
+
+    def _mark_region(self, plan, k, xf, v0b, box, mhat, mom_true):
+        """Value-level refinement of one infeasible region (K = 1): (ranks, level, codes) or None for exact storage.
+
+        Refines the values whose base error ``e = u - v0`` has the sign of the residual ``r``, largest ``w |e|`` first,
+        the fewest that make the region feasible (with the delta margin) or bring its integral within tau'; each at
+        ``eps_q / 4**level`` keeping its box. Level 1 first; if all same-sign values do not suffice, levels 2 and 3.
+        """
+        idx = plan.order[plan.starts[k] : plan.starts[k] + plan.counts[k]]
+        e, wi, bx = xf[idx] - v0b[idx], plan.w[idx], box[idx]
+        s0 = float(np.dot(wi, v0b[idx]))
+        r = float(mhat[k, 0]) - s0
+        cap = float(np.dot(wi, np.where(bx > 0, np.maximum(bx - plan.delta, 0.0), 0.0)))
+        cand = np.flatnonzero((np.sign(e) == np.sign(r)) & (bx > 0) & (e != 0))
+        cand = cand[np.lexsort((cand, -wi[cand] * np.abs(e[cand])))]
+        for level in range(1, MAX_LEVEL + 1):
+            if cand.size == 0:
+                break
+            step = 2.0 * plan.eps_q / 4.0**level
+            codes = np.rint(e[cand] / step).astype(np.int64)
+            gain = np.cumsum(wi[cand] * codes * step)
+            ok = (np.abs(r - gain) <= cap) | (np.abs(s0 + gain - mom_true[k, 0]) <= plan.tol[k, 0])
+            hit = np.flatnonzero(ok)
+            if hit.size:
+                keep = np.sort(cand[: hit[0] + 1])
+                return keep, level, np.rint(e[keep] / step).astype(np.int64)
+        return None
+
+    def _refine(self, plan, xf, v0b, box_base, mhat):
+        n_regions, lab = plan.n_regions, plan.labels
+        mom_true = plan.moments(xf)
+        v0, box = v0b.copy(), box_base.copy()
+        modes = np.zeros(n_regions, dtype=np.int64)
+        marks: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # region -> (ranks, codes), refined values only
+        ok = self._accepted(plan, v0, box, mhat, mom_true)
+        if plan.k_func == 1:
+            for k in np.flatnonzero(~ok):
+                res = self._mark_region(plan, int(k), xf, v0b, box_base, mhat, mom_true)
+                if res is None:
+                    modes[k] = EXACT
+                    continue
+                ranks, level, codes = res
+                modes[k] = level
+                marks[int(k)] = (ranks, codes)
+        else:  # K = 3: whole regions at rising levels (a sign rule does not exist for three functionals)
+            while True:
+                bad = np.flatnonzero(~ok & (modes < EXACT))
+                if bad.size == 0:
+                    break
+                modes[bad] += 1  # each pass raises some level: at most EXACT passes
+                v0, box = v0b.copy(), box_base.copy()
+                lvl = modes[lab]
+                for level in range(1, MAX_LEVEL + 1):
+                    sel = lvl == level
+                    if sel.any():
+                        step = 2.0 * plan.eps_q / 4.0**level
+                        v0[sel] = v0b[sel] + np.rint((xf[sel] - v0b[sel]) / step) * step
+                ex = lvl == EXACT
+                v0[ex], box[ex] = xf[ex], 0.0
+                ok = self._accepted(plan, v0, box, mhat, mom_true)
+            for k in np.flatnonzero((modes >= 1) & (modes <= MAX_LEVEL)):
+                idx = plan.order[plan.starts[k] : plan.starts[k] + plan.counts[k]]
+                step = 2.0 * plan.eps_q / 4.0 ** int(modes[k])
+                marks[int(k)] = (np.arange(idx.size), np.rint((xf[idx] - v0b[idx]) / step).astype(np.int64))
+        gaps, counts, codes_all = [], [], []
+        for k in sorted(marks):
+            ranks, codes = marks[k]
+            idx = plan.order[plan.starts[k] : plan.starts[k] + plan.counts[k]][ranks]
+            if plan.k_func == 1:
+                v0[idx] = v0b[idx] + codes * (2.0 * plan.eps_q / 4.0 ** int(modes[k]))
+            gaps.append(np.diff(ranks, prepend=-1) - 1)
+            counts.append(ranks.size)
+            codes_all.append(codes)
+        ex = modes[lab] == EXACT
+        if plan.k_func == 1:
+            v0[ex], box[ex] = xf[ex], 0.0
+        codes_cat, gaps_cat = _cat(codes_all), _cat(gaps)
+        head = np.concatenate([modes, np.asarray(counts, dtype=np.int64)])
+        block = encode_ints(codes_cat)
+        out = bytearray()
+        put_varint(out, len(block))
+        out += block
+        ex_idx = np.flatnonzero(ex)
+        out += EscapeCoder.encode(ex_idx, xf[ex_idx])
+        specs = [
+            StreamSpec("refine", "side", "ans-static", n_regions + len(counts), encode_ints(head)),
+            StreamSpec("refine.positions", "side", "ans-static", int(gaps_cat.size), encode_ints(gaps_cat)),
+            StreamSpec("refine.residual", "residual", "ans-static", int(codes_cat.size + ex_idx.size), bytes(out)),
+        ]
+        return v0, box, specs, int((modes == EXACT).sum())
+
+    # decoder side -------------------------------------------------------------------------------------------------
+    def _apply_refinement(self, plan, data, counts, v0b, box):
+        for name in ("refine", "refine.positions", "refine.residual"):
+            if name not in data:
+                raise DescriptionError(f"the {name} stream is missing")
+        n_regions = plan.n_regions
+        head = decode_ints(data["refine"], counts["refine"])
+        if head.size < n_regions:
+            raise DescriptionError("the refine stream is shorter than the number of regions")
+        modes, cnt = head[:n_regions], head[n_regions:]
+        if modes.min() < 0 or modes.max() > EXACT:
+            raise DescriptionError("a refinement mode lies outside 0..4")
+        regs = np.flatnonzero((modes >= 1) & (modes <= MAX_LEVEL))
+        if cnt.size != regs.size or (cnt.size and (cnt.min() < 1 or (cnt > plan.counts[regs]).any())):
+            raise DescriptionError("the refined-value counts do not match the refined regions")
+        total = int(cnt.sum())
+        gaps = decode_ints(data["refine.positions"], total)
+        if total and gaps.min() < 0:
+            raise DescriptionError("a refined position gap is negative")
+        raw = data["refine.residual"]
+        blen, pos = get_varint(raw, 0)
+        if pos + blen > len(raw):
+            raise DescriptionError("the refine.residual stream is truncated")
+        codes = decode_ints(raw[pos : pos + blen], total)
+        ex_idx, ex_vals = EscapeCoder.decode(raw[pos + blen :], np.float64)
+        if not np.array_equal(ex_idx, np.flatnonzero(modes[plan.labels] == EXACT)):
+            raise DescriptionError("the exact values do not match the regions marked exact")
+        v0, box = v0b.copy(), box.copy()
+        if total:
+            owner = np.repeat(regs, cnt)
+            run = np.cumsum(gaps + 1)
+            first = np.cumsum(cnt) - cnt
+            base = np.where(first > 0, run[np.maximum(first - 1, 0)], 0)
+            ranks = run - np.repeat(base, cnt) - 1
+            if (ranks >= plan.counts[owner]).any():
+                raise DescriptionError("a refined position lies outside its region")
+            flat = plan.order[plan.starts[owner] + ranks]
+            steps = 2.0 * plan.eps_q / 4.0 ** modes[owner].astype(np.float64)
+            v0[flat] = v0b[flat] + codes * steps
+        v0[ex_idx] = ex_vals
+        box[ex_idx] = 0.0
+        return v0, box
+
+    def _solve(self, plan, v0, box, mhat, perturb, platform=None):
+        if platform is not None:
+            return platform(v0, plan.w, plan.labels, plan.n_regions, mhat, box, plan.k_func, plan.coords)
+        return project(v0, plan.w, plan.labels, plan.n_regions, mhat, box, plan.k_func, plan.coords, perturb)
+
+    def decode(
+        self, description: Description, domain: Domain, *, labels=None, backend: str = "numpy", device: str = "cpu",
+        _perturb=None,
+    ) -> np.ndarray:
+        """Decode; ``backend="torch"`` computes the projection with torch in float64 on ``device`` (``"cpu"`` or
+        ``"cuda"``) instead of numpy. The base decode, the refinement and the targets stay on the CPU, so the
+        platforms differ only in the projection of the same ``v0``: the pointwise bound holds on every platform, and
+        the region integrals hold within the solver tolerance of the multiplier. A missing torch extra or device is an
+        error (``pip install "teselado[learned]"``), never a fall back to numpy."""
+        platform = None
+        if backend == "torch":
+            if _perturb is not None:
+                raise ValueError("the decoder perturbation hook is a numpy-backend test hook")
+            try:
+                from teselado.learned.project import check_device, project_torch
+            except ImportError as exc:
+                raise ValueError(
+                    'backend "torch" needs the learned extra (torch): pip install "teselado[learned]"'
+                ) from exc
+            dev = check_device(device)
+
+            def platform(*a):
+                return project_torch(*a, device=dev)
+        elif backend != "numpy":
+            raise ValueError(f"unknown decode backend {backend!r}: use 'numpy' or 'torch'")
+        st = self._reconstruct(description, domain, labels, _perturb, platform)
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return st["v"].astype(st["plan"].dtype).reshape(want)
+
+    # prefixes -------------------------------------------------------------------------------------------------
+    def _prefix_context(self, description: Description, domain: Domain, labels=None):
+        """(base codec, the base's description with its prefixes, anchor field or None) for a prefix decode.
+
+        The anchor stream, when the description has one, leads: the base's prefixes are the header's with one stream
+        less and the anchor's bits less. Only the streams up to the prefix are read by the base.
+        """
+        h, params, plan, _ = self._prepare(description, domain, labels)
+        anchored = params.get("anchor") == "means"
+        lead = 1 if anchored else 0
+        data = dict(description.streams)
+        abits = 8 * len(data["anchor"]) if anchored and "anchor" in data else 0
+        if anchored and "anchor" not in data:
+            raise DescriptionError("the anchor stream is missing")
+        prefixes = [{**p, "streams": p["streams"] - lead, "bits": p["bits"] - abits} for p in h["prefixes"]]
+        base = self._base_codec(params)
+        base_desc = self._split_base(description, domain, params, plan.eps_q, prefixes)
+        field = None
+        if anchored:
+            nb = _anchor_shape(domain, plan.kind, params["block"])
+            field = _anchor_field(_anchor_codes(decode_ints(data["anchor"], plan.n_regions), nb), plan.labels,
+                                  2.0 * plan.b)
+        return base, base_desc, field
+
+    def decode_prefix(self, description: Description, domain: Domain, level: int, *, labels=None) -> np.ndarray:
+        """The base's prediction from the leading streams of ``prefixes[level]`` (float64, field units, no residual,
+        no projection), plus the anchor field when the description is anchored. A base without prefixes refuses."""
+        base, base_desc, field = self._prefix_context(description, domain, labels)
+        y = np.asarray(base.decode_prefix(base_desc, domain, level), dtype=np.float64).reshape(-1)
+        if field is not None:
+            y = y + field
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return y.reshape(want)
+
+
+def recovery_inputs(description: Description, domain: Domain, *, labels=None, codec=None) -> dict[str, Any]:
+    """The arrays of the product's recovery fixture: what the browser needs to reproduce the projection.
+
+    Returns ``v0`` (float64, after refinement), ``box`` (float64 per value), ``weights`` (float64), ``labels`` (int32),
+    ``targets`` (float64, R x K), ``expected_v`` (float64), ``expected_lambda`` (float64, R x K) and ``iterations``
+    (int), plus ``eps_q``, ``delta``, ``tau`` and, for K = 3, ``coords`` (the points the functionals use).
+
+    Descriptions of ``certified`` and of its subclasses (``tesela``) qualify. A description whose base carries trained
+    state needs ``codec``, the instance holding that state (the default builds one from the header, stateless).
+    """
+    h = description.header
+    if codec is None:
+        cls = _codec_class(h["codec"]["id"])
+        if cls is None or not issubclass(cls, CertifiedCodec):
+            raise DescriptionError(
+                f"recovery inputs exist for 'certified' and 'tesela' descriptions, not {h['codec']['id']!r}"
+            )
+        codec = cls(**h["codec"]["params"])
+    elif not isinstance(codec, CertifiedCodec) or h["codec"]["id"] != codec.id:
+        raise DescriptionError(f"recovery inputs of a {h['codec']['id']!r} description need a codec of that id")
+    st = codec._reconstruct(description, domain, labels, None)
+    plan = st["plan"]
+    out = {
+        "v0": st["v0"].astype(np.float64),
+        "box": st["box"].astype(np.float64),
+        "weights": plan.w.astype(np.float64),
+        "labels": plan.labels.astype(np.int32),
+        "targets": st["targets"].astype(np.float64),
+        "expected_v": st["v"].astype(np.float64),
+        "expected_lambda": st["lam"].astype(np.float64),
+        "iterations": int(st["iterations"]),
+        "eps_q": float(plan.eps_q),
+        "delta": float(plan.delta),
+        "tau": float(plan.tau),
+    }
+    if plan.k_func == 3:
+        out["coords"] = np.asarray(plan.coords, dtype=np.float64)
+    return out
+
+
+# The baselines import this module's helpers, so they register once everything above exists.
+from teselado import conserve_baselines as _baselines  # noqa: E402,F401
