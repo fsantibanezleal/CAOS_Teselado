@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- README: the PyPI and Zenodo badges, the archive DOIs in the status section and how to cite the package.
+
 ## [0.01.000] - 2026-12-22
 
 First release, published to PyPI as `teselado` 0.1.0 (the manifest holds the version without the zero padding).
