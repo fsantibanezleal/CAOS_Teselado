@@ -297,13 +297,15 @@ tests/                 core, codecs, certify, tessellate, learned
 
 ### 17. References
 
-1. Tao, Di, Chen and Cappello (2017). Error-controlled quantization of a prediction residual into bins of width $2\varepsilon$.
-   arXiv:1706.03791.
-2. Liang et al. (2022). SZ3, a modular framework for prediction-based error-bounded compressors. arXiv:2111.02925.
-3. Mentzer, Minnen, Agustsson and Tschannen (2023). Finite scalar quantization. arXiv:2309.15505.
-4. Sullivan and Wiegand (1998). Rate-distortion optimization for video compression, the pruning of a coding tree.
-   DOI 10.1109/79.733497.
-5. Bamler (2022). Entropy coding with asymmetric numeral systems. arXiv:2201.01741.
+1. Tao, Di, Chen and Cappello (2017). *Significantly Improving Lossy Compression for Scientific Data Sets Based on
+   Multidimensional Prediction and Error-Controlled Quantization.* IEEE IPDPS 2017. arXiv:1706.03791.
+2. Liang, Zhao, Di, Li, Underwood, Gok et al. (2022). *SZ3: A Modular Framework for Composing Prediction-Based
+   Error-Bounded Lossy Compressors.* arXiv:2111.02925.
+3. Mentzer, Minnen, Agustsson and Tschannen (2023). *Finite Scalar Quantization: VQ-VAE Made Simple.* arXiv:2309.15505.
+4. Sullivan and Wiegand (1998). *Rate-Distortion Optimization for Video Compression.* IEEE Signal Processing Magazine
+   15(6):74-90. DOI 10.1109/79.733497.
+5. Bamler (2022). *Understanding Entropy Coding With Asymmetric Numeral Systems (ANS): a Statistician's Perspective.*
+   arXiv:2201.01741.
 
 The complete list, with short descriptions, is [docs/references.md](docs/references.md).
 
