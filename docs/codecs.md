@@ -48,6 +48,7 @@ Meshes and point clouds are scanned in `point_order(domain)` (Morton order) and 
 sum along each axis. Reference 1 of [references.md](references.md).
 
 * Parameters: `order` = 1 (the only value).
+* `value_grid = True`: every value it does not escape decodes to exactly $2\varepsilon\operatorname{rint}(x / 2\varepsilon)$, which is what lets the `certified` codec shift its grid per region (`offsets`).
 * Streams: `residual` (role residual, coder ans-static), `escapes`.
 * Guarantee: $|x - \hat x| \le \varepsilon$, verified by the base class; with $\varepsilon$ below one ulp of the source dtype the
   values that cannot be represented go to the escapes.
@@ -181,10 +182,12 @@ Notes drawn from the unit report (engine-learned-2026-12-18) and the code:
 
 | Id | What it does | Parameters (defaults) | Streams |
 |---|---|---|---|
-| `certified` | Any base codec plus the box-constrained projection onto the quantized region integrals; [theory](certified_recovery_theory.md) | `base` `lorenzo`, `base_params`, `beta` `"auto"`, `anchor` `"auto"`, `regions` `blocks`, `block` 16, `functionals` 1, `target_prediction` (`base` for a bit-exact base, else `neighbors`), `delta` (`min(1e-6 range, 1e-3 eps)`) | `anchor` (with `anchor="means"`), `base.<stream>`..., `targets`, `refine`, `refine.positions`, `refine.residual` |
+| `certified` | Any base codec plus the box-constrained projection onto the quantized region integrals; [theory](certified_recovery_theory.md) | `base` `lorenzo`, `base_params`, `beta` `"auto"` (0.02 to 0.16, six values), `anchor` `"auto"`, `offsets` `"auto"` (1, 2, 4, 8, 16, 32; more than 1 only on a base with `value_grid`), `regions` `blocks`, `block` 16, `functionals` 1, `target_prediction` (`base` for a bit-exact base, else `neighbors`), `delta` (`min(1e-6 range, 1e-3 eps)`) | `anchor` (with `anchor="means"`), `offsets` (with `offsets` above 1), `base.<stream>`..., `targets`, `refine`, `refine.positions`, `refine.residual` |
 | `tesela` | `certified` with `tessellation` as the base; the network state lives in the base (`fit`, `init_untrained`, `load_state`, `save_state`, `with_base`) | as `certified`, `base` `tessellation`, `target_prediction` `neighbors` | as `certified`, base streams `base.tree`, ... |
 | `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $r_k/W_k$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
 | `tightened-bound` | The base codec at `min(eps, (tau - delta W_max) / W_max)`; the pointwise bound alone implies every region integral within `tau`; no side streams | `base`, `base_params`, `regions`, `block`, `delta` | `base.<stream>`... |
+
+The `offsets` parameter of `certified` is 1, 2, 4, 8, 16, 32 or `"auto"`; it needs a base whose class has `value_grid = True` (`Codec.value_grid`, False by default) and an explicit value above 1 on any other base raises `ValueError` naming it, `"auto"` meaning 1 there. The chosen value is recorded in the header (`codec.params.offsets`); a header without it decodes as 1, so descriptions of the release before offsets decode unchanged. The stream `offsets` holds the index of every region's grid offset and sits after `anchor` and before the base streams; with `offsets` or `anchor="means"` the base codes a float64 field, recorded in `anchor_base`. `beta="auto"` tries 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16.
 
 `encode(values, domain, eps, *, tau, ...)` requires `tau`. The header's `conservation` object records `tau`, the region kind, the
 number of regions and the weight kind. The two baselines exist only to be measured against `certified` (their rates and their

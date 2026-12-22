@@ -105,7 +105,7 @@ def _frozen_background_bits():
     tau = 0.01 * eps * 256
     bits = {}
     for a in ("none", "means"):
-        codec = get("certified", anchor=a, beta=0.05)
+        codec = get("certified", anchor=a, beta=0.05, offsets=1)  # the anchor alone, without grid offsets
         desc = codec.encode(x, dom, eps, tau=tau)
         bits[a] = desc.payload_bits
         lab, n_regions, _, _ = region_weights(dom, "blocks", 16)
@@ -142,14 +142,14 @@ def test_description_records_chosen_anchor():
     dom = Domain.grid(x.shape)
     eps = 1e-2 * float(x.max() - x.min())
     tau = 0.01 * eps * 256
-    none = get("certified", anchor="none", beta=0.05).encode(x, dom, eps, tau=tau)
-    means = get("certified", anchor="means", beta=0.05).encode(x, dom, eps, tau=tau)
+    none = get("certified", anchor="none", beta=0.05, offsets=1).encode(x, dom, eps, tau=tau)
+    means = get("certified", anchor="means", beta=0.05, offsets=1).encode(x, dom, eps, tau=tau)
     assert none.header["codec"]["params"]["anchor"] == "none"
     assert "anchor_base" not in none.header["codec"]["params"]
     p = means.header["codec"]["params"]
     assert p["anchor"] == "means" and p["anchor_base"]["dtype"] == "float64"
     assert p["anchor_base"]["min"] < p["anchor_base"]["max"]
-    auto = get("certified", anchor="auto", beta=0.05).encode(x, dom, eps, tau=tau)
+    auto = get("certified", anchor="auto", beta=0.05, offsets=1).encode(x, dom, eps, tau=tau)
     assert auto.header["codec"]["params"]["anchor"] == "means"  # the bump over a flat background
     assert auto.payload_bits == means.payload_bits
 
@@ -204,9 +204,10 @@ def test_anchor_stream_precedes_base():
         assert want in names
 
 
+@pytest.mark.parametrize("offsets", [1, 16])
 @pytest.mark.parametrize("anchor", ["none", "means"])
 @pytest.mark.parametrize("name", ["f32-2d-blocks", "f64-3d", "bump", "offset-1e6", "f32-mesh-given"])
-def test_anchor_v0_bit_exact(name, anchor, monkeypatch):
+def test_anchor_v0_bit_exact(name, anchor, offsets, monkeypatch):
     _, x, dom, params, labels = next(c for c in CASES if c[0] == name)
     eps, tau, *_ = _eps_tau(x, dom, params, labels, rel=1e-2)
     seen = []
@@ -218,7 +219,7 @@ def test_anchor_v0_bit_exact(name, anchor, monkeypatch):
         return res
 
     monkeypatch.setattr(CertifiedCodec, "_refine", spy)
-    codec = get("certified", anchor=anchor, beta=0.05, **params)
+    codec = get("certified", anchor=anchor, beta=0.05, offsets=offsets, **params)
     desc = codec.encode(x, dom, eps, tau=tau, labels=labels)
     enc_v0 = seen[-1]
     dec_v0 = recovery_inputs(Description.from_bytes(desc.to_bytes()), dom, labels=labels)["v0"]

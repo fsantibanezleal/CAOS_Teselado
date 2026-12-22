@@ -1,0 +1,76 @@
+"""The training fingerprint: what `fit` trains and how a checkpoint loads, identified apart from the release number."""
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+LEARNED = Path(__file__).resolve().parents[2] / "teselado" / "learned"
+
+# sha256 of every module under teselado/learned/ (except __init__.py), source normalized to LF with the trailing
+# whitespace of every line stripped. Pinned on the code of v0.01.001 (the release that set TRAINING_ABI = 1).
+PINNED = {
+    "aepredictor.py": "f720ee98aa9279fd529943721ff1a50f343e18241d70357281a5fa06b4563b83",
+    "base.py": "f77cf1821ee87aafdc831f4ecf0baaf86eb7fd2df4b00b5cf88a700baea8ac44",
+    "checkpoint.py": "e3da39ee6ec88f51a95f78f8170f545004be0657f153b9450d9901664679f5f1",
+    "nets.py": "2ecc94fd66f6c63cb58f55fcd4e3297212d887b71d267f3a9dba2c20387bf21a",
+    "project.py": "bc3947d901495138b0b939846afceff0cc4e654293a051d83380e6a4f50d6e39",
+    "setfield.py": "abb999c6ce9370ceefda2bed968f7461f8cd57e4cecb6dfc82ed91f282dc3478",
+    "tessellation.py": "ad6fd55aeef226255da984d0382762a2eff0962b0188835c3c3600d9d3d2515b",
+    "tokenizer.py": "66e4549329fc07833f613640b1afdf0b33eb72530266e068ade119ed842d66dd",
+    "train.py": "2cf51a3f4bffc112e0b499300b6ccf57a3a56cc5e76e5f87430fa06a47420a1f",
+}
+
+
+def _normalized(path: Path) -> str:
+    text = path.read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line.rstrip() for line in text.split("\n"))
+
+
+def _digests() -> dict[str, str]:
+    return {
+        p.name: hashlib.sha256(_normalized(p).encode("utf-8")).hexdigest()
+        for p in sorted(LEARNED.glob("*.py"))
+        if p.name != "__init__.py"
+    }
+
+
+def test_training_abi_imports_without_torch():
+    code = textwrap.dedent(
+        """
+        import sys
+        import teselado.training_abi as t
+        assert "torch" not in sys.modules, "torch was imported"
+        assert isinstance(t.TRAINING_ABI, int) and not isinstance(t.TRAINING_ABI, bool)
+        print("ok")
+        """
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and r.stdout.strip() == "ok", (r.stdout, r.stderr)
+
+
+def test_training_abi_values():
+    import teselado.training_abi as t
+
+    assert isinstance(t.TRAINING_ABI, int) and not isinstance(t.TRAINING_ABI, bool) and t.TRAINING_ABI >= 1
+    assert isinstance(t.TRAINING_ABI_SINCE, str) and re.fullmatch(r"\d+\.\d+\.\d+", t.TRAINING_ABI_SINCE)
+    assert t.__doc__ and "checkpoint" in t.__doc__
+
+
+def test_training_abi_is_not_exported_by_the_package():
+    import teselado
+
+    assert not hasattr(teselado, "TRAINING_ABI")
+
+
+def test_learned_code_matches_the_pin():
+    """The learned modules are the code that `fit` trains with and a checkpoint loads into."""
+    now = _digests()
+    assert now == PINNED, (
+        "The code under teselado/learned/ changed. If what `fit` trains or how a checkpoint loads changed, bump "
+        "TRAINING_ABI in teselado/training_abi.py and set TRAINING_ABI_SINCE to the next release; otherwise only "
+        f"update the pin in this test. Current digests: {now}"
+    )

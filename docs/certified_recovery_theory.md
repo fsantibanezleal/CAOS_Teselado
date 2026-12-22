@@ -148,6 +148,50 @@ rate as a multiple of plain Lorenzo's rate at eps = 1e-2, 1e-3, 1e-4 of the rang
 anchor, 1.419, 1.189 and 1.080 with it; largest error 0.9997 eps, largest integral error 0.9884 tau. The information floor
 at the loosest bound is stated in F20: the integrals at tau = 0.01 eps W cost about 11 bits per region when coded in full.
 
+## 5.1 Region grid offsets
+
+A base that quantizes values on a uniform grid (`Codec.value_grid`; `lorenzo` does) reconstructs $v^0_i = s\,\operatorname{rint}(u_i/s)$
+with $s = 2\varepsilon_q$. Its error $e_i = v^0_i - u_i$ lies in $[-s/2, s/2]$ at every value, but on a smooth field the
+errors of neighbouring values are not independent: the field moves by less than one grid step across a region, so most of
+the region's values round the same way and the weighted region mean $E_k = \sum_{i\in P_k} w_i e_i$ is far from zero. The
+region is feasible only when $|r_k| \le \sum_{i\in P_k} w_i b$, that is when the mean error is inside the box $b = \beta\varepsilon$
+(section 4); with independent errors a region would fail that test about 2 percent of the time at $\beta = 0.08$, with correlated
+rounding most regions fail and are refined, and the refinement streams are most of the overhead of the recovery.
+
+The `offsets` parameter shifts the grid of every region. For $K$ offsets and the field after the anchor $u^1 = u - A$ (or $u$),
+
+$$o_j = \frac{j\,s}{K}, \qquad e^{(j)}_i = s\,\operatorname{rint}\!\left(\frac{u^1_i - o_j}{s}\right) + o_j - u^1_i, \qquad E_{kj} = \sum_{i\in P_k} w_i\,e^{(j)}_i, \qquad j_k = \arg\min_j |E_{kj}| \tag{7}$$
+
+(the smallest $j$ on a tie), $O_i = o_{j_k}$ for $i \in P_k$. The base codes $u^1 - O$ at $\varepsilon_q$, the decoder rebuilds
+$v^0 = A + O + \text{decode}(\text{base})$, and the indices $j_k$ travel in the `offsets` stream (static ANS over the $R$
+symbols, at most $\log_2 K$ bits a region before entropy coding; absent when $K = 1$). Shifting the grid changes which of the
+$K$ translates of the rounding the region sees, so the region mean error is at most about $s/(2K)$ in the best case instead
+of an arbitrary value in $[-s/2, s/2]$.
+
+Why the pointwise bound still holds. The base is a $\varepsilon_q$-bounded codec of the field it is given, $u^1 - O$, so
+$|\text{decode}_i - (u^1_i - O_i)| \le \varepsilon_q$; adding $O_i$ back gives $|v^0_i - u_i| \le \varepsilon_q$ with no
+change of the argument of section 6 (the box, the clip and $\delta$ are untouched). The only new term is the float64
+addition of $O$, one more rounding of the size of the arithmetic guard that `_slacks` already reserves (eight times
+$2^{-52}$ times the magnitude); a test with values just below $2^{10}$, $2^{20}$ and $2^{30}$ and $\varepsilon$ of 300 to 3000
+float spacings checks that the verified bound holds, so the guard is unchanged. The encoder verifies the bound and every
+integral in process as before. Only the zeroth moment (the weighted sum) is minimized when `functionals=3`; the first moments
+are left to the box and the refinement.
+
+Choice of $K$. `offsets="auto"` tries $K = 1$ and $K = 16$ inside every box share and anchor trial, $K = 1$ first, and keeps
+the fewest payload bits, a tie keeping the description of the release before offsets existed. The box shares of
+`beta="auto"` are 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16: without offsets the choice sat at the top of the old grid (0.08)
+on 35, 33 and 26 of 36 fields, so the grid was widened. A base without a value grid (`tessellation`, `sz3`) has no uniform
+grid to shift: `"auto"` means $K = 1$ there and an explicit $K > 1$ raises `ValueError`.
+
+Measured effect, turbulent radiative layer case (36 held-out fields of 128 x 384, regions of 16 x 16, $\tau = 0.01\,\varepsilon$ per
+unit weight, Lorenzo base). The probe `offset.py` of the product's BL-022 record (2026-12-22) found, at $\beta = 0.08$, 90, 71 and 59
+percent of regions with a base mean error above the box at eps = 1e-2, 1e-3 and 1e-4 of the range, and 0 percent with 16
+offsets. The rate as a multiple of plain Lorenzo's, before offsets (anchor and beta auto): 1.46, 1.21, 1.10; the probe's end to end run with
+the offsets chosen outside the codec: 1.103, 1.045, 1.033 at $\beta = 0.08$. The codec itself (production path of the
+engine-grid-offsets unit, every third of the 36 stored test fields, 12 fields): 1.073, 1.044 and 1.027 with all parameters
+`"auto"`, against 1.361, 1.109 and 1.085 with `offsets=1` and the wider beta grid; largest error 0.9984, 0.9955 and 0.9963 of $\varepsilon$,
+largest integral error 0.9889, 0.8962 and 0.8698 of $\tau$; median encode 0.7 s a field (0.35 s without offsets).
+
 ## 6. The guarantee and its proof
 
 **Theorem.** Let the base codec satisfy $|v^0_i - u_i| \le \varepsilon_q$ on the encoder, with escaped and exact values
@@ -186,8 +230,9 @@ moments.
 | Parameter | Default | Meaning |
 |---|---|---|
 | `base`, `base_params` | `lorenzo`, `{"order": 1}` | Any registered error-bounded codec |
-| `beta` | `"auto"` | Share of eps given to the box. A number fixes it. `"auto"` encodes at 0.02, 0.035, 0.05 and 0.08 and keeps the fewest payload bits |
+| `beta` | `"auto"` | Share of eps given to the box. A number fixes it. `"auto"` encodes at 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16 and keeps the fewest payload bits |
 | `anchor` | `"auto"` | `none`, `means` or `auto` (section 5) |
+| `offsets` | `"auto"` | 1, 2, 4, 8, 16, 32 or `auto` (section 5.1): the grid offsets a region chooses among on a value-grid base; `auto` tries 1 and 16 there, 1 elsewhere |
 | `regions` | `blocks` | `blocks`, `leaves` (the same request) or `given` (caller labels, stored as `labels_sha256`) |
 | `block` | 16 | Cells per axis of a region block, or `block * block` points per k-d leaf |
 | `functionals` | 1 | 1 (the integral) or 3 (the integral and two moments) |

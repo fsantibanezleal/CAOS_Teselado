@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- Region grid offsets of the certified recovery: `Codec.value_grid` (True for `lorenzo`) and the `offsets` parameter of `certified` (1, 2, 4, 8, 16, 32 or `"auto"`, default `"auto"`). For a base that quantizes values on a uniform grid every region takes the grid offset (among K) that makes the base's weighted region-mean error smallest, so the region fits the box without refinement; the indices travel in the new `offsets` stream (after `anchor`, before the base streams) and the header records `offsets`. `"auto"` tries 1 and 16 inside every box-share and anchor trial (1 first, so a tie keeps the old choice); an explicit value above 1 on a base without a value grid raises `ValueError`. A header without `offsets` decodes as 1: descriptions of 0.01.001 decode unchanged. On the product's turbulent radiative layer fields (12 held-out fields) the rate as a multiple of plain Lorenzo's at relative bounds 1e-2, 1e-3, 1e-4 is 1.073, 1.044, 1.027 (1.46, 1.21, 1.10 before).
+- `teselado.training_abi`: `TRAINING_ABI = 1` and `TRAINING_ABI_SINCE = "0.1.1"`, the fingerprint of what `fit` trains and how a checkpoint loads, with a test that pins the sources under `teselado/learned/`; models trained by 0.01.001 stay valid.
+
+### Changed
+- `beta="auto"` tries 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16 (was up to 0.08). The default of `offsets` is `"auto"`, so default descriptions of a value-grid base can carry the `offsets` stream and differ in bytes from 0.01.001's; pass `offsets=1` for the old structure. With `base` not on a value grid the header gains `"offsets": 1` only.
+
 ## [0.01.001] - 2026-12-22
 
 Published to PyPI as `teselado` 0.1.1.
