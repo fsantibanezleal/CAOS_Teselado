@@ -103,3 +103,24 @@ def test_to_header_and_points():
     m = Domain.pointcloud(np.random.default_rng(0).random((5, 2)))
     assert "shape" not in m.to_header()
     assert m.points().shape == (5, 2)
+
+
+def test_sha256_is_computed_once(monkeypatch):
+    import hashlib
+
+    pts = np.random.default_rng(0).random((20, 2))
+    dom = Domain.pointcloud(pts)
+    calls = []
+    real = hashlib.sha256
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(hashlib, "sha256", counting)
+    first = dom.sha256()
+    assert len(calls) == 1
+    assert dom.sha256() == first and dom.to_header()["sha256"] == first
+    assert len(calls) == 1
+    # a different instance with the same content hashes on its own and agrees
+    assert Domain.pointcloud(pts.copy()).sha256() == first and len(calls) == 2

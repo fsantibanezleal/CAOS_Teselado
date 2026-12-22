@@ -4,11 +4,13 @@
 
 [![CI](https://github.com/fsantibanezleal/CAOS_Teselado/actions/workflows/ci.yml/badge.svg)](https://github.com/fsantibanezleal/CAOS_Teselado/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/fsantibanezleal/CAOS_Teselado)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/teselado)](https://pypi.org/project/teselado/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25512156.svg)](https://doi.org/10.5281/zenodo.25512156)
 
 `teselado` is the engine of [Tesela](https://github.com/fsantibanezleal/CAOS_Tesela). It cuts a field into patches, describes
 each patch with a few discrete symbols plus a correction, and recovers the field from that description with two guarantees
 that hold on every decoder platform the product measures: every recovered value is within `eps` of the source, and the
-weighted integral of every region is within `tau` of the source's. Release 0.01.000 is on PyPI as `teselado` 0.1.0.
+weighted integral of every region is within `tau` of the source's. Release 0.01.001 is on PyPI as `teselado` 0.1.1.
 
 ---
 
@@ -140,7 +142,9 @@ platform (`learned`) are extras that register their codecs when imported. See [d
 
 ### 11. Metrics and status
 
-Status: release 0.01.000 (PyPI version 0.1.0, the same release without the zero padding), development status alpha. Python 3.11 or newer; core dependencies
+Status: release 0.01.001 (PyPI version 0.1.1, the same release without the zero padding), development status alpha.
+Every release is archived on Zenodo under the concept DOI [10.5281/zenodo.25512156](https://doi.org/10.5281/zenodo.25512156)
+(release 0.01.000: [10.5281/zenodo.25512157](https://doi.org/10.5281/zenodo.25512157); each later release gets its own version DOI under the concept DOI). Python 3.11 or newer; core dependencies
 `numpy>=1.26` and `constriction>=0.4`. Continuous integration runs the tests on Python 3.11 and 3.13 and checks that the core
 declares exactly those two requirements.
 
@@ -308,5 +312,8 @@ tests/                 core, codecs, certify, tessellate, learned
    arXiv:2201.01741.
 
 The complete list, with short descriptions, is [docs/references.md](docs/references.md).
+
+To cite `teselado`: Santibáñez-Leal, F. *teselado: error-bounded discrete descriptions of physical fields* (software).
+Zenodo. https://doi.org/10.5281/zenodo.25512156 (the concept DOI, which resolves to the latest release).
 
 MIT licensed.

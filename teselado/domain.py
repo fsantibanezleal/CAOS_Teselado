@@ -135,7 +135,11 @@ class Domain:
 
     # identity ---------------------------------------------------------------------------------------------------
     def sha256(self) -> str:
-        """Content hash of kind, shape, spacing, coordinates (float64 LE), connectivity (int64 LE) and given weights."""
+        """Content hash of kind, shape, spacing, coordinates (float64 LE), connectivity (int64 LE) and given weights.
+        The domain is immutable, so the digest is computed once and kept on the instance (10 ms on 160,000 points)."""
+        memo = self.__dict__.get("_sha256")
+        if memo is not None:
+            return memo
         h = hashlib.sha256()
 
         def put(name: str, payload: bytes) -> None:
@@ -158,7 +162,9 @@ class Domain:
             put("connectivity", np.ascontiguousarray(self.triangles, dtype="<i8").tobytes())
         if self.kind == "pointcloud":
             put("weights", f64(self.given_weights) if self.given_weights is not None else b"uniform")
-        return h.hexdigest()
+        digest = h.hexdigest()
+        object.__setattr__(self, "_sha256", digest)
+        return digest
 
     def to_header(self) -> dict[str, Any]:
         out: dict[str, Any] = {"kind": self.kind}

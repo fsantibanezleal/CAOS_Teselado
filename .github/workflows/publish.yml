@@ -1,7 +1,7 @@
 # Publish `teselado` to PyPI via Trusted Publishing (OIDC), no stored token (ADR-0061).
 #
-# One-time owner setup, outstanding until the first release: add a PyPI "pending publisher" for project
-# `teselado`, owner `fsantibanezleal`, repo `CAOS_Teselado`, workflow `publish.yml`, environment `pypi`.
+# Owner setup, done before 0.01.000 (2026-12-22): the PyPI trusted publisher for project `teselado`, owner
+# `fsantibanezleal`, repo `CAOS_Teselado`, workflow `publish.yml`, environment `pypi`.
 #
 # Triggered by a PUBLISHED RELEASE only, never by a tag push, so publishing is an explicit act.
 name: publish
