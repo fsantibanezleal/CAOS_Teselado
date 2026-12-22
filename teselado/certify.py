@@ -952,8 +952,8 @@ class CertifiedCodec(_Conserving):
 
     Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``beta`` (default ``"auto"``: the encoder tries
     0.02, 0.035, 0.05, 0.08, 0.12 and 0.16 and keeps the smallest description; a number fixes it) the share of eps left
-    to the projection; ``anchor`` (default ``"auto"``): ``"none"`` codes the field with the base codec, ``"means"`` first
-    transmits the region means quantized at step ``2 beta eps`` and has the base code the field minus that
+    to the projection; ``anchor`` (default ``"auto"``): ``"none"`` codes the field with the base codec, ``"means"``
+    first transmits the region means quantized at step ``2 beta eps`` and has the base code the field minus that
     piecewise-constant anchor (in float64; the codec params then record ``anchor_base``, the base header's dtype and
     value range), ``"auto"`` tries both for every beta and keeps the fewest payload bits, a tie keeping ``"none"``;
     the decoder refuses ``"auto"`` and reads a description without ``anchor`` as ``"none"``; ``offsets`` (default
