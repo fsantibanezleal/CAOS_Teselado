@@ -8,7 +8,7 @@
 `teselado` is the engine of [Tesela](https://github.com/fsantibanezleal/CAOS_Tesela). It cuts a field into patches, describes
 each patch with a few discrete symbols plus a correction, and recovers the field from that description with two guarantees
 that hold on every decoder platform the product measures: every recovered value is within `eps` of the source, and the
-weighted integral of every region is within `tau` of the source's. Version 0.1.0 is not yet on PyPI.
+weighted integral of every region is within `tau` of the source's. Release 0.01.000 is on PyPI as `teselado` 0.1.0.
 
 ---
 
@@ -140,7 +140,7 @@ platform (`learned`) are extras that register their codecs when imported. See [d
 
 ### 11. Metrics and status
 
-Status: version 0.1.0, development status alpha, not yet published to PyPI. Python 3.11 or newer; core dependencies
+Status: release 0.01.000 (PyPI version 0.1.0, the same release without the zero padding), development status alpha. Python 3.11 or newer; core dependencies
 `numpy>=1.26` and `constriction>=0.4`. Continuous integration runs the tests on Python 3.11 and 3.13 and checks that the core
 declares exactly those two requirements.
 

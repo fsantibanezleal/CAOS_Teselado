@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.01.000] - 2026-12-22
+
+First release, published to PyPI as `teselado` 0.1.0 (the manifest holds the version without the zero padding).
+
 ### Changed
 - Python 3.11 or newer: Python 3.10 reached its end of life in October 2026, and the zfpy binding of the
   `codecs` extra publishes wheels only from Python 3.11.
