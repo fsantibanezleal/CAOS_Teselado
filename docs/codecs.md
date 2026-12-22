@@ -1,0 +1,199 @@
+# Codecs
+
+Every codec is registered under an id in `teselado.codecs` (`get(id, **params)`, `available()`). All of them are
+error-bounded: `encode(values, domain, eps)` returns a [`Description`](container.md) whose decode is within `eps` of the
+source at every value, because the base class decodes the streams in the same process and stores any value still outside
+`eps` exactly in the `escapes` stream. The conserving codecs also take `tau`.
+
+`available()` after `import teselado.codecs` and `import teselado.learned` lists exactly the 18 ids of the tables below
+(checked by the registry test of the documentation, see the report of the documentation unit).
+
+| Id | Family | Extra | Domains | Bit-exact decode |
+|---|---|---|---|---|
+| `lorenzo` | Prediction | none | grid 1D to 3D, latlon, mesh2d, pointcloud | yes |
+| `zstd` | Lossless reference | `codecs` | all | not applicable (lossless) |
+| `sz3` | Prediction and interpolation | `codecs` | all | no |
+| `zfp` | Block transform | `codecs` | all | no |
+| `sperr` | Wavelet | `codecs` | grid and latlon with every axis at least 2 | no |
+| `patch-pca` | Patch basis (trained) | none | grid 1D to 3D, latlon | no |
+| `shape-gain-vq` | Patch codebook (trained) | none | grid 1D to 3D, latlon | no |
+| `legendre` | Patch polynomial | none | all | no |
+| `vqvae` | Learned, convolutional | `learned` | 2D grid, latlon | no |
+| `fsq` | Learned, convolutional | `learned` | 2D grid, latlon | no |
+| `rfsq` | Learned, convolutional, prefixes | `learned` | 2D grid, latlon | no |
+| `ae-predictor` | Learned prediction | `learned` | 2D grid, latlon | no |
+| `set-field` | Learned, set-based | `learned` | any 2D domain (grid, latlon, mesh2d, 2D point cloud) | no |
+| `tessellation` | Learned, adaptive tiling, prefixes | `learned` | any 2D domain | no |
+| `certified` | Conserving wrapper | none (torch backend: `learned`) | all | via base |
+| `tesela` | Conserving wrapper on `tessellation` | `learned` | any 2D domain | no |
+| `lsq-projection` | Constraint baseline | none | all | via base |
+| `tightened-bound` | Constraint baseline | none | all | via base |
+
+A codec outside its domains raises `NotApplicableError` with the reason. "Bit exact" means `bit_exact_decode = True` on the
+class: the decode uses integer arithmetic only. A learned codec decodes identically on the machine and library versions
+that encoded; another machine may differ by rounding (see [architecture.md](architecture.md), determinism rules).
+
+The common stream is the last pair of every error-bounded codec: `residual` (the dual-quantized difference between the
+source and the prediction at `eps`, ANS coded) and `escapes` (values the codec could not hold, empty when none). Measured
+escapes: zero on every test field of the engine unit for the external codecs and the patch codecs
+(engine-codecs-2026-12-18, D1).
+
+## Prediction and entropy coding
+
+### `lorenzo`
+
+Dual quantization, `q = rint(x / (2 eps))` as int64 (it raises `ValueError` beyond $2^{52}$, a bound too fine for float64),
+then the first difference along every axis (the Lorenzo predictor by inclusion-exclusion in 1D, 2D and 3D, exact in int64).
+Meshes and point clouds are scanned in `point_order(domain)` (Morton order) and use the 1D form. Decoding is a cumulative
+sum along each axis. Reference 1 of [references.md](references.md).
+
+* Parameters: `order` = 1 (the only value).
+* Streams: `residual` (role residual, coder ans-static), `escapes`.
+* Guarantee: $|x - \hat x| \le \varepsilon$, verified by the base class; with $\varepsilon$ below one ulp of the source dtype the
+  values that cannot be represented go to the escapes.
+
+### `zstd`
+
+The lossless reference: the raw little-endian values in a zstandard frame (level 19). Rate is 8 times the compressed bytes. It
+exists to give the scale of the rate, not as a product feature.
+
+* Parameters: `level` = 19. Stream: `lossless` (role lossless, coder zstd), `escapes`. Extra: `codecs` (`zstandard`).
+
+### `sz3`, `zfp`, `sperr`
+
+The established compressors of reference 2, 3 and 4, wrapped in the container. Each compresses the field, the base class
+decodes it and escapes any value still outside `eps` in the source dtype. Meshes and point clouds are passed to the library as
+a 1D array along `point_order(domain)`.
+
+| Id | Mode | Notes |
+|---|---|---|
+| `sz3` | absolute error at `eps` | Through `pysz` |
+| `zfp` | fixed accuracy, tolerance `eps` | The mode is conservative: the measured error is 0.19 to 0.34 of `eps` (engine-codecs-2026-12-18) |
+| `sperr` | point-wise absolute at `eps`, through the HDF5 filter | A 1D array, or any array with an axis of size 1, makes the filter fail and can crash the process, so the codec raises `NotApplicableError` for `ndim < 2` and for any axis below 2 |
+
+Parameters: none. Streams: `external` (role external, coder external), `escapes`. Extra: `codecs` (`pysz`, `zfpy`,
+`hdf5plugin`, `h5py`). The libraries are imported when the codec is constructed; a missing one raises `ImportError` naming
+`pip install teselado[codecs]`.
+
+## Patch codecs
+
+The patch codecs cut a regular array into patches of `patch` values per axis (edge patches are zero padded for the fit and
+partial in the coding), code the patch mean apart and an approximation of the deviation, and finish with the error-bounded
+residual. They are pure numpy.
+
+### `patch-pca` (trainable)
+
+Patch means, then the leading principal directions of the mean-removed patches, then the residual. `fit` keeps the right
+singular vectors (float64, sign fixed so the largest entry is positive) of the mean-removed training patches. For each
+field the encoder tries every number of components $k \in \{0,1,2,4,8,16,32\}$ up to `max_components` and every coefficient
+step in $\{0.5, 1, 2, 4\}\times\varepsilon\times\text{patch}$ and keeps the pair with the fewest payload bits, written in the
+two-byte `side` stream.
+
+* Parameters: `patch` = 8, `max_components` = 32 (and `state_sha256` once a state is loaded).
+* Streams: `side` (raw), `symbols.mean`, `symbols.coef`, `residual`, `escapes`.
+* Domains: grid 1D to 3D and latlon, not meshes or point clouds.
+
+### `shape-gain-vq` (trainable)
+
+Shape-gain vector quantization: the patch mean, a gain $\hat g = \operatorname{round}(g / (\varepsilon P))$ and the codeword of
+largest inner product, prediction $\hat m + \hat g \cdot \text{codeword}$, then the residual. `fit` runs the generalised Lloyd
+algorithm (`quantize.lloyd`, reference 23) with $2^{\text{codebook\_bits}}$ codes on the unit-norm mean-removed training patches
+and renormalizes the codewords, so the inner-product choice is the nearest codeword. A patch whose gain code is zero carries
+no shape, so `symbols.index` holds one index per patch with a non-zero gain. `fit` raises `ValueError` naming the shortfall
+when there are fewer such patches than codes.
+
+* Parameters: `patch` = 8, `codebook_bits` = 8.
+* Streams: `side` (empty), `symbols.mean`, `symbols.gain`, `symbols.index`, `residual`, `escapes`.
+* Domains: grid 1D to 3D and latlon.
+
+### `legendre`
+
+Tensor Legendre polynomials on every patch of a grid or latlon (partial edge patches included, points
+`linspace(-1, 1, n)` per axis) and on every k-d leaf of a mesh or point cloud
+(`KdTree(points, leaf_size=patch * patch)`, bounding box mapped to $[-1,1]$). Per patch the degree $d \in 0..$`max_degree`
+is written in `side`, lowered where the patch has fewer points than coefficients. Coefficients are the least-squares
+projection on the orthonormalized basis, quantized with step $\varepsilon\sqrt{n}/4$ for a patch of $n$ values: an error of at
+most half a step in each of $m$ orthonormal coefficients gives a per-value error with rms
+$\text{step}\sqrt{m/n}/\sqrt{12} \approx 0.07\,\varepsilon\sqrt{m}$, absorbed by the residual stage, so the step sets only the
+rate. The encoder chooses the degrees in three passes with field-level static models (pass 0 per patch, passes 1 and 2
+with leave-one-out and a 20-bit table cost for a code no other patch uses) and writes the smaller of that choice and the
+best uniform degree, priced with the real coder, so it is never larger than its own fixed-degree ablation.
+
+* Parameters: `patch` = 8, `max_degree` = 4, optional `fixed_degree` (recorded only when set).
+* Streams: `side` (degrees), `symbols` (coefficients), `residual`, `escapes`.
+* Exactness: a field that is a polynomial of degree at most `max_degree` on every patch has a zero residual (test of the
+  exactness of the fit).
+
+### Measured rates of the codecs above
+
+Payload bits per value on the test field `smooth_field` plus 1 percent noise of the engine tests (grid2 is 128 x 96, grid1,
+grid3, latlon, mesh2d and pointcloud as in the unit), eps as a fraction of the value range; source
+engine-codecs-2026-12-18, D5 table and Second round (legendre re-measured), 2026-12-18. These are the unit's test fields,
+not the product's cases.
+
+| codec | grid2 1e-2 | grid2 1e-3 | grid2 1e-4 | grid1 1e-3 | grid3 1e-3 | latlon 1e-3 | mesh2d 1e-3 | pointcloud 1e-3 |
+|---|---|---|---|---|---|---|---|---|
+| lorenzo | 1.383 | 3.107 | 6.589 | 3.960 | 3.131 | 3.591 | 15.960 | 11.977 |
+| zstd (float64) | 61.424 | 61.424 | 61.424 | 60.984 | 61.763 | 61.701 | 62.566 | 62.000 |
+| sz3 | 0.667 | 3.459 | 7.056 | 4.912 | 6.098 | 3.893 | 12.444 | 10.686 |
+| zfp | 5.651 | 8.651 | 11.651 | 12.800 | 11.116 | 9.505 | 14.869 | 14.354 |
+| sperr | 2.583 | 5.852 | 9.139 | n/a | 8.716 | 6.421 | n/a | n/a |
+| patch-pca | 1.068 | 2.539 | 5.908 | 4.760 | 2.892 | 4.367 | n/a | n/a |
+| shape-gain-vq (5 bits) | 1.360 | 4.077 | 7.884 | 5.344 | 4.080 | 5.476 | n/a | n/a |
+| legendre (second round) | 0.760 | 3.273 | 7.541 | 7.384 | 7.043 | 4.207 | 11.879 | 8.766 |
+
+The maximum error over eps was at most 1.000 for every codec in those runs (zfp 0.19 to 0.34). Legendre is above Lorenzo on
+1D and 3D grids because every coefficient of a noisy field is a distinct large integer that pays its table entry; it is
+below Lorenzo on mesh2d, pointcloud and grid2 at 1e-2 (same report).
+
+## Learned codecs
+
+All learned codecs are `LearnedCodec`s (module `teselado.learned.base`): they hold a trained network as shared state, saved in a
+canonical byte format whose SHA-256 is the `state_sha256` in every header and checked at decode; they are trained with `fit`
+([training.md](training.md)); the weights are shared decoder state and are not counted in the payload (the product reports
+them as `model_bytes`). Every forward pass inside `encode` and `decode` runs deterministically on the CPU in float32. The
+residual stage makes the bound hold whatever the network predicts, so an untrained network (`init_untrained`) still holds the
+bound at an untrained rate. `bit_exact_decode = False`.
+
+| Id | Architecture | Parameters (defaults) | Streams |
+|---|---|---|---|
+| `vqvae` | Convolutional encoder, EMA vector quantizer (decay 0.99, k-means init, dead-code replacement, commitment 0.25, straight-through), mirrored decoder; reference 13 | `downsample` 8, `width` 64, `latent_dim` 32, `codebook_size` 512 | `symbols`, `residual`, `escapes` |
+| `fsq` | The same convolutional shell with finite scalar quantization, levels [8, 5, 5, 5] (1000 codes), no codebook; reference 14 | `downsample` 8, `width` 64, `latent_dim` 4, `levels` [8, 5, 5, 5] | `symbols`, `residual`, `escapes` |
+| `rfsq` | Residual FSQ, 4 stages, trained with random stage dropping so every prefix decodes; reference 15 | as `fsq` plus `num_quantizers` 4 | `symbols.q0` to `symbols.q3`, `residual`, `escapes`; `prefixes` in the header |
+| `ae-predictor` | Blocks of 32 x 32, a small autoencoder to 16 latent values quantized with `latent_step`; per block the cheaper of the block-local Lorenzo predictor and the autoencoder prediction; reference 16 | `block` 32, `width` 32, `latent_dim` 16, `latent_step` 0.05 | `select`, `symbols`, `residual`, `escapes` |
+| `set-field` | Fixed tessellation (`patch` x `patch` blocks, or k-d leaves of at most `leaf` points); set encoder, FSQ to one symbol per patch, FiLM sine decoder, patch means coded apart | `patch` 16 (studied 8, 16, 32), `leaf` 256 (studied 64, 256, 1024), `width` 128, `siren_width` 64 | `symbols`, `side`, `residual`, `escapes` |
+| `tessellation` | Adaptive tiling and per-patch levels by optimal pruning, residual set-field network, certified prefixes ([tessellation_theory.md](tessellation_theory.md)) | `width` 128, `siren_width` 64, `n_quantizers` 4, `fsq_levels` [8, 8, 8, 5, 5, 5], `p_max` 64, `p_min` 8, `l_max` 1024, `l_min` 64, `adapt_tree` true, `adapt_levels` true, `fixed_patch`, `fixed_levels` (none), `iterations` 2 | `tree`, `levels`, `means`, `gains`, `bounds`, `symbols.q0`..., `residual`, `escapes`; prefixes in the header |
+
+Notes drawn from the unit report (engine-learned-2026-12-18) and the code:
+
+* `rfsq` records in the header, for every prefix, the payload bits and a measured bound (the prediction without the
+  residual) rounded up on the grid $\varepsilon\,2^{k/8}$; bounds never increase with the level.
+* The convolutional codecs pad a field to a multiple of `downsample` (reflection on grids; circular in longitude and
+  replicated in latitude on latlon grids). 1D and 3D grids and meshes raise `NotApplicableError`.
+* `ae-predictor` Lorenzo is block-local (zero ghost cells), so blocks are independent.
+* In `set-field` the network input and output are deviations from the quantized patch mean scaled by $2/(\text{hi} - \text{lo})$;
+  a layer norm sits before the FSQ head (without it the symbols collapsed to one value in training).
+* Peak CUDA memory of the default configurations in the unit's memory test: `vqvae` 0.723 GiB, `fsq` 0.722 GiB, `rfsq` 0.722 GiB,
+  `ae-predictor` 0.080 GiB, `set-field` 0.175 GiB, `tessellation` 419.8 MiB (engine-learned-2026-12-18 D3 and
+  engine-tessellation-2026-12-18 D5, RTX 4070 Laptop, 2026-12-18).
+
+## Conserving codecs
+
+| Id | What it does | Parameters (defaults) | Streams |
+|---|---|---|---|
+| `certified` | Any base codec plus the box-constrained projection onto the quantized region integrals; [theory](certified_recovery_theory.md) | `base` `lorenzo`, `base_params`, `beta` `"auto"`, `anchor` `"auto"`, `regions` `blocks`, `block` 16, `functionals` 1, `target_prediction` (`base` for a bit-exact base, else `neighbors`), `delta` (`min(1e-6 range, 1e-3 eps)`) | `anchor` (with `anchor="means"`), `base.<stream>`..., `targets`, `refine`, `refine.positions`, `refine.residual` |
+| `tesela` | `certified` with `tessellation` as the base; the network state lives in the base (`fit`, `init_untrained`, `load_state`, `save_state`, `with_base`) | as `certified`, `base` `tessellation`, `target_prediction` `neighbors` | as `certified`, base streams `base.tree`, ... |
+| `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $r_k/W_k$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
+| `tightened-bound` | The base codec at `min(eps, (tau - delta W_max) / W_max)`; the pointwise bound alone implies every region integral within `tau`; no side streams | `base`, `base_params`, `regions`, `block`, `delta` | `base.<stream>`... |
+
+`encode(values, domain, eps, *, tau, ...)` requires `tau`. The header's `conservation` object records `tau`, the region kind, the
+number of regions and the weight kind. The two baselines exist only to be measured against `certified` (their rates and their
+failure on the pointwise bound are in the certified theory page).
+
+## Writing a codec
+
+Subclass `teselado.codecs.Codec`, set `id`, implement `_validate_params`, `_encode` and `_decode`, and decorate the class with
+`register`. The base class supplies the checks, the escapes, the header and the domain check. A trainable patch codec mixes in
+`TrainableMixin` (`teselado.codecs.residual`), which defines the canonical state file and `state_sha256`. The tests in
+`tests/codecs/` (for example `test_headers.py`, which validates every codec's header on every domain kind it supports)
+show the checks an existing codec passes.

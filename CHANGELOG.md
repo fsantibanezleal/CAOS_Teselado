@@ -7,6 +7,7 @@
   `codecs` extra publishes wheels only from Python 3.11.
 
 ### Added
+- Documentation: the README in the section order of the repository standard and the `docs/` set (architecture, the theory of the certified recovery and of the tessellation, codecs, container, training, user guide, development history, references) with three diagrams in `docs/svg/`.
 - Decoder platforms of the certified recovery: `CertifiedCodec.decode(..., backend="torch", device="cpu"|"cuda")` computes the projection in float64 with
   `teselado.learned.project.project_torch` (K = 1 exact, K = 3 semismooth Newton), beside the numpy reference; the core stays torch-free and
   a missing extra or device is an error.
