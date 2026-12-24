@@ -145,9 +145,9 @@ cases.
 | legendre | 0.760 | 3.273 | 7.541 | 7.384 | 7.043 | 4.207 | 11.879 | 8.766 |
 
 The maximum error over eps was at most 1.000 for every codec in those runs (zfp 0.19 to 0.34). Legendre is above Lorenzo on
-1D and 3D grids because every coefficient of a noisy field is a distinct large integer that pays its table entry; it is
-below Lorenzo on mesh2d, pointcloud and grid2 at 1e-2
-([pull request 3](https://github.com/fsantibanezleal/CAOS_Teselado/pull/3)).
+1D and 3D grids because every coefficient of a noisy field is a distinct large integer that pays its table entry
+([pull request 3](https://github.com/fsantibanezleal/CAOS_Teselado/pull/3)). In the table it is below Lorenzo on mesh2d,
+pointcloud and grid2 at 1e-2.
 
 ## Learned codecs
 
