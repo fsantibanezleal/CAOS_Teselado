@@ -264,7 +264,8 @@ def _cheapest(r, labels, n_regions, step, k, ok, layout) -> np.ndarray:
     counts = shares.sum(axis=0)
     j = np.full(n_regions, -1, dtype=np.int64)
     def payload(chosen, codes):
-        return len(encode_ints(codes if shape is None else _symbols(codes, shape))) + len(offsets_stream(chosen, k).data)
+        symbols = codes if shape is None else _symbols(codes, shape)
+        return len(encode_ints(symbols)) + len(offsets_stream(chosen, k).data)
 
     centre = np.where(ok, np.abs(np.arange(k) - k // 2), k).argmin(axis=1).astype(np.int64)
     best = (payload(centre, np.rint((r - table[centre][labels]) / step).astype(np.int64)), centre)
