@@ -215,7 +215,9 @@ With the offsets the base runs at `eps_q = eps - delta - slack` and every region
 `offset_count` replaces `K` (a smaller one that leaves a region without a conserving offset raises `ValueError` naming
 the region and the count); `offset_choice` is `"rate"` (the conserving offset that codes cheapest) or
 `"smallest-error"` (the one with the smallest region error). Both are encoder decisions: the decoder reads only `K` and
-the indices.
+the indices. The `"rate"` choice also measures every region on its conserving offset closest to the centre of the grid
+and keeps that assignment unless its own passes code in fewer bytes; where the centre offset (zero) conserves every
+region, the payload is therefore never above that of the base at `eps_q` plus a constant offsets stream.
 
 `offset-grid` (parameters `base`, `base_params`, `regions`, `block`, `delta`, `offset_count`) codes the same way with
 the offsets chosen for rate alone and no tolerance: the description has no conservation record and only the pointwise

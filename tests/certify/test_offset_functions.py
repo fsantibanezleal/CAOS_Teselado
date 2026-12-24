@@ -221,6 +221,27 @@ def test_without_a_tolerance_every_offset_is_a_candidate():
     assert _payload(free, r, labels, step, k, lay) <= _payload(held, r, labels, step, k, lay)
 
 
+def _centred(e, k, tau):
+    """Every region on its candidate closest to the centre of the grid, the lowest index on a tie."""
+    ok = np.ones_like(e, dtype=bool) if tau is None else np.abs(e) <= tau
+    far = np.where(ok, np.abs(np.arange(k) - k // 2), k)
+    return np.argmin(far, axis=1).astype(np.int64)
+
+
+@pytest.mark.parametrize("seed, shape, block", [(3, (48, 64), 8), (5, (48, 64), 8), (3, (12, 16, 20), 4),
+                                                (3, (300,), 16)])
+@pytest.mark.parametrize("layout", [True, False])
+@pytest.mark.parametrize("held", [True, False])
+def test_the_rate_choice_never_codes_more_than_the_centre_of_the_grid(seed, shape, block, layout, held):
+    r, w, labels, n_regions, step, k, tau, lay = _setup(seed=seed, shape=shape, block=block)
+    lay, tau = lay if layout else None, tau if held else None
+    j = O.choose(r, w, labels, n_regions, step, k, tau, layout=lay)
+    centre = _centred(O.region_errors(r, w, labels, n_regions, step, k), k, tau)
+    if not held:
+        assert (centre == k // 2).all()  # the codes of the base at the same bound
+    assert _payload(j, r, labels, step, k, lay) <= _payload(centre, r, labels, step, k, lay)
+
+
 def test_unknown_choice_is_refused():
     r, w, labels, n_regions, step, k, tau, lay = _setup()
     with pytest.raises(ValueError, match="offset_choice"):

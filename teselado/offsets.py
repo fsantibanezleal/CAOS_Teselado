@@ -209,7 +209,10 @@ def choose(
     ``layout`` of differences, those of its successors along every axis) under the static histogram of the field's
     current symbols, plus the bits of the index under the counts of the indices of the other regions (before a region
     is decided it counts evenly over its candidates). Regions are visited in label order; the histogram is rebuilt
-    after every pass; the pass with the fewest real payload bytes is kept, after at most four.
+    after every pass; the pass with the fewest real payload bytes is kept, after at most four. The passes are compared
+    with every region on its candidate closest to the centre K // 2 of the grid (the lowest j on a tie), whose payload
+    is measured the same way and which is kept unless a pass codes in fewer bytes: where the centre is a candidate
+    everywhere, the choice never codes more than the base at the same bound plus a constant offsets stream.
 
     Raises ValueError when a region has no candidate, naming it and the number of offsets that would give it one.
     """
@@ -260,7 +263,12 @@ def _cheapest(r, labels, n_regions, step, k, ok, layout) -> np.ndarray:
     shares = ok / np.maximum(ok.sum(axis=1), 1)[:, None]
     counts = shares.sum(axis=0)
     j = np.full(n_regions, -1, dtype=np.int64)
-    best = previous = None
+    def payload(chosen, codes):
+        return len(encode_ints(codes if shape is None else _symbols(codes, shape))) + len(offsets_stream(chosen, k).data)
+
+    centre = np.where(ok, np.abs(np.arange(k) - k // 2), k).argmin(axis=1).astype(np.int64)
+    best = (payload(centre, np.rint((r - table[centre][labels]) / step).astype(np.int64)), centre)
+    previous = None
     for _ in range(_MAX_PASSES):
         bits = _model(codes if shape is None else _symbols(codes, shape))
         changed = False
@@ -289,10 +297,8 @@ def _cheapest(r, labels, n_regions, step, k, ok, layout) -> np.ndarray:
             codes[mem] = qc[m]
             counts[cand[m]] += 1
         chosen = np.maximum(j, 0)
-        size = len(encode_ints(codes if shape is None else _symbols(codes, shape))) + len(
-            offsets_stream(chosen, k).data
-        )
-        if best is None or size < best[0]:
+        size = payload(chosen, codes)
+        if size < best[0]:
             best = (size, chosen.copy())
         if not changed or (previous is not None and previous - size < _MIN_GAIN * previous):
             break
