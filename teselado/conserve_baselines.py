@@ -32,6 +32,7 @@ from teselado.certify import (
     _take,
     _weights_kind,
     _Wrapper,
+    recording_base,
     regions_for,
 )
 from teselado.codecs.base import EscapeCoder, check_input, get, register
@@ -39,6 +40,7 @@ from teselado.description import Description, DescriptionError, StreamSpec, make
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
 from teselado.offsets import offset_count
+from teselado.residual_coding import header_params
 from teselado.tree import point_order
 
 
@@ -109,7 +111,7 @@ class TightenedBoundCodec(_Wrapper):
         base_desc = base.encode(x, domain, self._bound(plan))
         desc = make_description(
             codec_id=self.id,
-            params=params,
+            params=header_params(params),
             domain=domain,
             dtype=x.dtype.name,
             value_min=vmin,
@@ -203,7 +205,7 @@ class _Regional(_Wrapper):
     def _describe(self, params, domain, x, eps, tau, plan, eps_rel, value_range, streams) -> Description:
         return make_description(
             codec_id=self.id,
-            params=params,
+            params=header_params(params),
             domain=domain,
             dtype=x.dtype.name,
             value_min=float(x.min()),
@@ -456,8 +458,10 @@ class RestoreCodec(_Regional):
         auto = params["tighten"] == "auto"
         best = refused = None
         for g in self.AUTO if auto else (params["tighten"],):
+            trial = {**params, "tighten": g}
             try:
-                base_desc = base.encode(x, domain, eps_q * 2.0**-g)
+                with recording_base(base, trial):
+                    base_desc = base.encode(x, domain, eps_q * 2.0**-g)
             except ValueError as exc:
                 if not auto:
                     raise
@@ -468,11 +472,10 @@ class RestoreCodec(_Regional):
             data = EscapeCoder.encode(keep, flat[keep])
             bits = base_desc.payload_bits + 8 * len(data)
             if best is None or bits < best[0]:
-                best = (bits, g, base_desc, keep.size, data)
+                best = (bits, trial, base_desc, keep.size, data)
         if best is None:
             raise refused
-        _, g, base_desc, count, data = best
-        params["tighten"] = g
+        _, params, base_desc, count, data = best
         streams = self._join_base(base_desc) + [StreamSpec("restored", "side", "raw", int(count), data)]
         desc = self._describe(params, domain, x, eps, tau, plan, eps_rel, value_range, streams)
         _verify_both(plan, x, self.decode(desc, domain, labels=labels), eps, tau)
@@ -558,20 +561,12 @@ class OffsetGridCodec(_Wrapper):
                          kind)
             k = offset_count(plan.eps_q, plan.w_max, plan.tau_p)
         base = self._base_codec(params)
-        guarded = hasattr(base, "_wrapper_params")  # a base whose encoder may record the tree it kept
-        if guarded:
-            base._wrapper_params = params
-        try:
-            base_desc, specs = _offset_specs(
-                base, x, domain, eps_q, domain.weights(), lab, n_regions, k, None, "rate"
-            )
-        finally:
-            if guarded:
-                base._wrapper_params = None
+        with recording_base(base, params):
+            base_desc, specs = _offset_specs(base, x, domain, eps_q, domain.weights(), lab, n_regions, k, None, "rate")
         params["offset_count"] = k
         desc = make_description(
             codec_id=self.id,
-            params=params,
+            params=header_params(params),
             domain=domain,
             dtype=x.dtype.name,
             value_min=vmin,

@@ -7,7 +7,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from teselado import tessellate as T  # noqa: E402
-from teselado.certify import recovery_inputs  # noqa: E402
+from teselado.certify import CertifiedCodec, recovery_inputs  # noqa: E402
 from teselado.description import Description  # noqa: E402
 from teselado.domain import Domain  # noqa: E402
 from teselado.learned import tessellation as M  # noqa: E402
@@ -187,3 +187,20 @@ def test_tesela_over_an_adaptive_tessellation_holds_both_guarantees(kind):
     off = plain.encode(x, domain, eps, tau=tau)
     assert "residual_coding" not in off.header["codec"]["params"]["base_params"]
     assert plain.decode(off, domain).shape == y.shape
+
+
+@pytest.mark.parametrize("mechanism", ["offset", "projection"])
+def test_a_plain_base_leaves_no_residual_coding_in_any_wrapper_header(mechanism):
+    """A header records ``residual_coding`` only when it is not plain, inside ``base_params`` as well."""
+    domain, x, kw = _case("two-scale")
+    eps, tau = 1e-2, 5e-3
+    for cls in (CertifiedCodec, TeselaCodec):
+        for mode in ("plain", "adaptive"):
+            base = _codec(residual_coding=mode, **kw)
+            codec = cls.with_base(base, regions="blocks", block=16, mechanism=mechanism)
+            desc = codec.encode(x, domain, eps, tau=tau)
+            recorded = desc.header["codec"]["params"]["base_params"]
+            assert recorded.get("residual_coding") == (None if mode == "plain" else mode)
+            assert base.params["residual_coding"] == mode  # the instance keeps its own parameters
+            y = codec.decode(Description.from_bytes(desc.to_bytes()), domain)
+            assert np.abs(y - x).max() <= eps * (1 + 1e-9)

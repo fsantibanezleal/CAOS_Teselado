@@ -13,9 +13,11 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from teselado import tessellate as T  # noqa: E402
+from teselado.certify import CertifiedCodec  # noqa: E402
+from teselado.conserve_baselines import OffsetGridCodec, RestoreCodec  # noqa: E402
 from teselado.description import Description  # noqa: E402
 from teselado.domain import Domain  # noqa: E402
-from teselado.learned.tessellation import TessellationCodec  # noqa: E402
+from teselado.learned.tessellation import TeselaCodec, TessellationCodec  # noqa: E402
 
 N = 64
 PATCHES = (8, 16, 32, 64)
@@ -255,3 +257,33 @@ def test_the_certified_recovery_keeps_the_pruned_base_when_it_is_smallest():
     desc = codec.encode(x, domain, 1e-2, tau=0.5e-2)
     assert desc.header["codec"]["params"]["base_params"]["adapt_tree"] is True
     assert np.abs(codec.decode(desc, domain) - x).max() <= 1e-2 * (1.0 + 1e-9)
+
+
+WRAPPERS = {
+    "certified-offset": (CertifiedCodec, {"mechanism": "offset"}),
+    "certified-projection": (CertifiedCodec, {"mechanism": "projection", "beta": 0.05, "anchor": "none"}),
+    "tesela": (TeselaCodec, {}),
+    "offset-grid": (OffsetGridCodec, {}),
+    "restore": (RestoreCodec, {}),
+}
+
+
+@pytest.mark.parametrize("mode", ["plain", "adaptive"])
+@pytest.mark.parametrize("name", list(WRAPPERS))
+def test_a_wrapper_records_the_fixed_tree_its_base_kept(name, mode):
+    """A wrapper's header holds the base parameters its decoder reads the base streams with, the tree included."""
+    cls, params = WRAPPERS[name]
+    domain, eps, tau = Domain.grid((N, N)), 1e-2, 5e-3
+    base = TessellationCodec(n_quantizers=3, residual_coding=mode).init_untrained(-1.0, 1.0, seed=3)
+    codec = cls.with_base(base, regions="blocks", block=16, **params)
+    kept = set()
+    for field in FIELDS.values():
+        x = field()
+        desc = codec.encode(x, domain, eps, tau=tau)
+        recorded = desc.header["codec"]["params"]["base_params"]
+        kept.add(recorded["adapt_tree"])
+        assert recorded["adapt_tree"] or recorded["fixed_patch"] in PATCHES
+        assert base._wrapper_params is None and codec.params["base_params"]["adapt_tree"]  # nothing leaks to the next
+        y = codec.decode(Description.from_bytes(desc.to_bytes()), domain)
+        assert np.abs(y - x).max() <= eps * (1 + 1e-9)
+    assert False in kept  # at least one field keeps a fixed tree, or this test shows nothing

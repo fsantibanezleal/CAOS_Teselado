@@ -61,8 +61,12 @@ def pop_mode(params: dict, default: str = "plain") -> dict:
 
 
 def header_params(params: dict) -> dict:
-    """The parameters as a header records them: ``residual_coding`` only when it is not plain."""
-    return {k: v for k, v in params.items() if k != "residual_coding" or v != "plain"}
+    """The parameters as a header records them: ``residual_coding`` only when it is not plain, and the same in the
+    ``base_params`` of a wrapper."""
+    out = {k: v for k, v in params.items() if k != "residual_coding" or v != "plain"}
+    if isinstance(out.get("base_params"), dict):
+        out["base_params"] = header_params(out["base_params"])
+    return out
 
 
 def _scan(codes: np.ndarray, layout) -> np.ndarray:

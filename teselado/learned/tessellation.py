@@ -44,7 +44,7 @@ from teselado.entropy import decode_ints, encode_ints
 from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains
 from teselado.learned.nets import FilmSiren, SetEncoder, deterministic_cpu
 from teselado.quantize import dequantize, dual_quantize
-from teselado.residual_coding import encode_codes, header_params, pop_mode, scan_layout, value_bits
+from teselado.residual_coding import encode_codes, pop_mode, scan_layout, value_bits
 
 FSQ_LEVELS = (8, 8, 8, 5, 5, 5)
 ARCHITECTURE = "residual-set-field"
@@ -251,7 +251,7 @@ class TessellationCodec(LearnedCodec):
         self._last_record: dict[str, Any] | None = None
         self._cache: dict[Any, Any] | None = None  # node data and streams shared by the two pricings of one tree
         self._priced = "codes"  # what the node costs of the current trial are priced on
-        self._wrapper_params: dict[str, Any] | None = None  # the params of a certified encode that wraps this base
+        self._wrapper_params: dict[str, Any] | None = None  # set by certify.recording_base
         self._val_track: dict[str, Any] = {"rel": math.inf, "per": None}
         self._trees = DomainCache()  # candidate trees, points and training contexts: 64 domains at most each
         self._pts = DomainCache()
@@ -1021,17 +1021,6 @@ class TeselaCodec(CertifiedCodec):
 
     def _sync(self) -> None:
         self._params["base_params"] = self.base.params
-
-    def _encode_one(self, x, domain, eps, tau, params, *args: Any):
-        """The certified encode of one trial. The base encoder may keep a fixed tree (the tree guard): the header then
-        records the base parameters that tree needs, which the decoder rebuilds the base with."""
-        base = self.base
-        params["base_params"] = header_params(params["base_params"])  # a plain base writes the header of 0.1.3
-        base._wrapper_params = params
-        try:
-            return super()._encode_one(x, domain, eps, tau, params, *args)
-        finally:
-            base._wrapper_params = None
 
     def fit(self, samples, domain: Domain, **kwargs: Any):
         rec = self.base.fit(samples, domain, **kwargs)
