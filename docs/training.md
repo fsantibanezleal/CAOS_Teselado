@@ -12,9 +12,9 @@ still holds the bound (the residual carries everything) at the rate of an untrai
 
 ## The state file and its hash
 
-The state of a codec is a canonical byte string: a magic, a JSON header (codec id, architecture parameters, the training
-range `lo` and `hi`, the dtypes) and the arrays as raw little-endian float64 (the exact float32 values for a network), so
-saving and loading are bit exact and the hash covers architecture, range and weights. `state_sha256` is the SHA-256 of
+The state of a codec is a canonical byte string: a magic, a JSON header (codec id, architecture parameters, the scale
+`lo` and `hi`, the dtypes) and the arrays as raw little-endian float64 (the exact float32 values for a network), so
+saving and loading are bit exact and the hash covers architecture, scale and weights. `state_sha256` is the SHA-256 of
 those bytes. It is written into the `codec.params` of every header written with that state and checked at decode
 (`DescriptionError`: "the description was written with state ... but the loaded state is ..."). `save_state(path)` and
 `load_state(path)` read and write the file; `load_state` refuses a file of another codec, another architecture setting, a
@@ -70,6 +70,31 @@ domains; identical domains collapse to one. Length mismatches, `val_samples` wit
 
 For `vqvae`, a batch must give at least `codebook_size` latent vectors for the k-means initialization, else `ValueError`.
 
+## The scale of each codec family
+
+Every learned codec stores a pair `(lo, hi)` with its weights. What the pair is, and what the network sees, depends on
+the family:
+
+| Codecs | Stored `(lo, hi)` | Network input and target |
+|---|---|---|
+| `vqvae`, `fsq`, `rfsq`, `ae-predictor` | The value range of the training fields | Values mapped to [-1, 1]: $x_s = 2 (x - \text{lo}) / (\text{hi} - \text{lo}) - 1$ |
+| `set-field` | $(-s, s)$ with $s$ the deviation scale below | Deviations from the patch mean divided by $s$ (that is, times $2 / (\text{hi} - \text{lo})$) |
+| `tessellation`, `tesela` | The value range of the training fields | Each patch's deviations divided by the patch's own quantized gain (see [tessellation_theory.md](tessellation_theory.md)); the pair does not scale them |
+
+The deviation scale of `set-field` is the root mean square of the patch deviations over every value of every training
+field, each field cut by its own tessellation (`patch` on grids, `leaf` on meshes and point clouds), padding excluded:
+
+$$ s = \sqrt{\frac{1}{N} \sum_{k} \sum_{p} \sum_{i \in p} \left( x_k[i] - \operatorname{mean}_p(x_k) \right)^2 } $$
+
+with $N$ the number of values counted, and $s = 1$ when every patch is constant. It is accumulated in float64, one field
+at a time, so the training set is never stacked. Scaling the fields by $c$ scales $s$ by $|c|$; adding a constant leaves it
+unchanged. The value range is the wrong scale here: on fields whose deviations are small against their range the scaled
+input is tiny beside the Fourier features of the coordinates, and the network stays at the patch means (measured on
+synthetic fields of range about 900 times the deviation RMS, and on product fields, finding F31).
+
+A state written by an earlier release stores the value range and keeps decoding the same bytes: `set-field` reads
+`(lo, hi)` only as the scale $2 / (\text{hi} - \text{lo})$.
+
 ## The training record
 
 `fit` returns a dictionary, also kept as `codec.training_record`:
@@ -81,7 +106,7 @@ For `vqvae`, a batch must give at least `codebook_size` latent vectors for the k
 | `selected_step` | The step of that state |
 | `final_train_loss` | The loss of the last step |
 | `n_train`, `n_val`, `val_source` | Field counts and where validation came from |
-| `lo`, `hi` | The training range, stored in the state |
+| `lo`, `hi` | The scale pair stored in the state (the value range; `(-s, s)` for `set-field`, see above) |
 | `curve` | `[[step, relative L2], ...]` at every evaluation |
 | `train_seconds`, `eval_seconds` | Wall time of the training steps and of the evaluations (the first excludes evaluation) |
 | `val_rel_l2_mean` | For `set-field` and `tessellation` only: the relative L2 of the **patch means alone**, each patch or node predicted by its own mean. It does not depend on the network |
@@ -121,12 +146,21 @@ file by its hash, the state by its own.
 
 ## The training fingerprint
 
-`teselado.training_abi` (core, no torch) defines `TRAINING_ABI` (an integer) and `TRAINING_ABI_SINCE` (the release that set
-it, `"0.1.1"`): models trained by any release from `TRAINING_ABI_SINCE` on, while `TRAINING_ABI` is unchanged, are the same
-models, so a consumer compares the fingerprint, not the engine version, to decide that a trained model is stale. A test
-(`tests/learned/test_training_abi.py`) pins the hash of every module under `teselado/learned/`: when one changes it fails and
-says to bump `TRAINING_ABI` (and set `TRAINING_ABI_SINCE` to the next release) if what `fit` trains or how a checkpoint loads
-changed, and otherwise only to update the pin. A release that changes only the certified recovery (0.01.002) leaves it at 1.
+`teselado.training_abi` (core, no torch) states what `fit` trains and how a checkpoint loads, per codec. `of(codec_id)`
+returns the pair (number, release since): models trained by any release from that release on, while the number of their
+codec is unchanged, are the same models, so a consumer compares the pair of each codec, not the engine version, to decide
+that a trained model is stale.
+
+| Codec | `of(...)` |
+|---|---|
+| `set-field` | `(2, "0.1.3")`: the deviation scale became their RMS |
+| every other id (also an unknown one) | `(TRAINING_ABI, TRAINING_ABI_SINCE)`, that is `(1, "0.1.1")` |
+
+When to add or bump an entry: if what `fit` trains or how a checkpoint loads changed for one codec, give that codec its
+own entry in `training_abi.py` with the next release; if it changed for every learned codec, bump `TRAINING_ABI` and
+`TRAINING_ABI_SINCE`. A change that does neither needs no entry. A test (`tests/learned/test_training_abi.py`) pins the
+hash of every module under `teselado/learned/`: when one changes it fails until the pin is updated, after the decision
+above. A release that changes only the certified recovery (0.01.002) leaves every pair as it was.
 
 ## Platform keys of pinned hashes
 
