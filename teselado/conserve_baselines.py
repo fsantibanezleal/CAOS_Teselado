@@ -428,22 +428,21 @@ class RestoreCodec(_Regional):
     within tolerance, so both guarantees hold.
 
     Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``tighten``: ``"auto"`` (default) tries
-    ``eps_b = eps' / 2**g`` for g = 0..7 and keeps the fewest payload bits, a tie keeping the smaller g; an integer g
-    (0 to 52) fixes it. The header records g. ``regions``, ``block``, ``delta``.
+    ``eps_b = eps' / 2**g`` for g = 0, 1/2, ..., 8 and keeps the fewest payload bits, a tie keeping the smaller g; a
+    number g (0 to 52) fixes it. The header records g. ``regions``, ``block``, ``delta``. The size is a jagged function
+    of the bound, because which regions fall out of tolerance changes with it, so the search takes half steps.
 
     Streams: the base's, then ``restored`` with the layout of ``EscapeCoder`` (empty when no region is restored).
     """
 
     id = "restore"
-    AUTO = range(8)
+    AUTO = tuple(g / 2 for g in range(17))
 
     @classmethod
     def _validate_own(cls, params):
         g = _take(params, "tighten", "auto")
         if g != "auto":
-            g = _int(g, "tighten", 0)
-            if g > 52:
-                raise ValueError(f"tighten must be at most 52, got {g}")
+            g = _num(g, "tighten", lo=0.0, hi=52.0)
         return {"tighten": g}
 
     def encode(

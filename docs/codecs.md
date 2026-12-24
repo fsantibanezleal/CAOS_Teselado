@@ -290,8 +290,9 @@ that contribute most to the excess first, until it is inside. The values go to t
 the escape coder (delta-coded indices, then the raw source values).
 
 * Parameters: `base` (default `lorenzo`) and `base_params`; `tighten`: `"auto"` (default) tries `eps_b = eps' / 2**g`
-  for g = 0 to 7 and keeps the fewest payload bits, a tie keeping the smaller g; an integer g (0 to 52) fixes it. The
-  header records g. A value the base already holds exactly, an escape among them, is never stored again.
+  for g = 0 to 8 in steps of 1/2 and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52)
+  fixes it. The header records g. The size is a jagged function of the bound, because which regions fall out of
+  tolerance changes with it, so the search takes half steps. A value the base already holds exactly, an escape among them, is never stored again.
 
 What differs from the paper:
 

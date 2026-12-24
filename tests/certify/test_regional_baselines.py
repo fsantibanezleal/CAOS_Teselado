@@ -171,7 +171,8 @@ def test_running_budget_parameters():
 
 def test_restore_parameters():
     assert get("restore").params["tighten"] == "auto" and get("restore").params["base"] == "lorenzo"
-    for bad in (-1, 1.5, True, "none", 60):
+    assert get("restore", tighten=1.5).params["tighten"] == 1.5
+    for bad in (-1, True, "none", 60, float("nan")):
         with pytest.raises(ValueError):
             get("restore", tighten=bad)
 
@@ -353,10 +354,11 @@ def test_restore_auto_keeps_the_cheapest_bound_and_a_tie_keeps_the_smaller_one()
     dom = Domain.grid(x.shape)
     eps = 1e-2
     tau = 0.01 * eps * 64
-    sizes = [get("restore", block=8, tighten=g).encode(x, dom, eps, tau=tau).payload_bits for g in range(8)]
+    steps = [g / 2 for g in range(17)]
+    sizes = [get("restore", block=8, tighten=g).encode(x, dom, eps, tau=tau).payload_bits for g in steps]
     desc, y = _roundtrip(get("restore", block=8), x, dom, eps, tau)
     assert desc.payload_bits == min(sizes)
-    assert desc.header["codec"]["params"]["tighten"] == int(np.argmin(sizes))
+    assert desc.header["codec"]["params"]["tighten"] == steps[int(np.argmin(sizes))]
     assert_both(x, y, dom, eps, tau)
     zero = np.zeros((16, 16))
     flat = get("restore").encode(zero, Domain.grid(zero.shape), eps, tau=1.0)
