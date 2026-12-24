@@ -27,6 +27,16 @@ codes the field minus that piecewise-constant shift, and the decoder adds it bac
 (``offsets`` stream, log2 K bits a region at most before entropy coding). The base error is unchanged, so the
 bound holds as before, and the region-mean error that decides whether a region needs refinement is cut.
 
+**The offset mechanism** (``mechanism="offset"``, the default where it applies) holds the region integrals without any
+projection. The base runs at ``eps_q = eps - delta - slack``; its reconstruction is ``p + s q`` with ``s = 2 eps_q``,
+q the codes of its residual (``Codec.residual_grid``). Every region takes one offset o among
+``K = floor(eps_q W_max / tau') + 1`` (:mod:`teselado.offsets`), the residual is re-coded as
+``q = rint((u - p - o) / s)`` and the decoder computes ``p + (s q + o)``. The bound is unchanged, and some offset keeps
+every region integral within ``tau'``: the errors over the K offsets average at most ``s W / (2K) <= tau'`` in magnitude
+and grow by at most ``s W / K <= 2 tau'`` from one offset to the next, so they cannot jump over the band
+``[-tau', tau']``. No targets are transmitted, the base bound is not tightened and nothing is refined. The projection,
+described above, stays for three functionals, for a base without a residual grid and for more than 4096 offsets.
+
 With ``anchor="means"`` the description first carries the region means quantized with step ``2 b``; the base codec
 then codes the field minus that piecewise-constant anchor, so the description no longer pays for the base codec's
 frozen errors on a near-constant background. ``anchor="auto"`` keeps whichever of ``"none"`` and ``"means"`` is smaller.
@@ -43,6 +53,7 @@ from teselado.codecs.base import Codec, EscapeCoder, check_input, get, register
 from teselado.description import Description, DescriptionError, StreamSpec, make_description, make_header
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
+from teselado.offsets import choose, offset_count, offset_table, offsets_stream, read_offsets
 from teselado.tree import KdTree
 
 _EPS64 = 2.220446049250313e-16
@@ -52,6 +63,8 @@ OFFSET_COUNTS = (1, 2, 4, 8, 16, 32)  # the grid offsets a region can take (K = 
 AUTO_OFFSETS = (1, 16)  # what ``offsets="auto"`` tries on a base that quantizes on a value grid
 MAX_LEVEL = 3  # refinement levels 1..3; level 4 in the ``refine`` stream marks a region stored exactly
 EXACT = MAX_LEVEL + 1
+MECHANISMS = ("auto", "offset", "projection")
+MAX_OFFSETS = 4096  # ``mechanism="auto"`` takes the projection above this many offsets
 
 
 # regions -----------------------------------------------------------------------------------------------------------
@@ -503,6 +516,61 @@ def _labels_sha256(labels) -> str:
     return hashlib.sha256(np.asarray(labels, dtype="<i8").tobytes()).hexdigest()
 
 
+def _offset_specs(base: Codec, x, domain: Domain, eps_q: float, w, labels, n_regions: int, k: int,
+                  tau_p: float | None, choice: str):
+    """The base description of ``x`` at ``eps_q`` and our streams from it: the base's streams with the residual re-coded
+    on the offsets and no escapes, under ``base.``, then ``offsets`` (none for a single offset)."""
+    base_desc = base.encode(x, domain, eps_q)
+    p, _ = base.residual_parts(base_desc, domain)
+    r = x.reshape(-1).astype(np.float64) - p
+    step = 2.0 * eps_q
+    j = choose(r, w, labels, n_regions, step, k, tau_p, layout=base.residual_layout(domain), choice=choice)
+    q = np.rint((r - offset_table(step, k)[j][labels]) / step).astype(np.int64)
+    data = dict(base_desc.streams)
+    specs = []
+    for e in base_desc.header["streams"]:
+        if e["name"] == "residual":
+            spec = base.residual_stream(q, domain)
+        elif e["name"] == "escapes":
+            spec = StreamSpec("escapes", "escapes", "raw", 0, EscapeCoder.encode([], []))
+        else:
+            spec = StreamSpec(e["name"], e["role"], e["coder"], e["count"], data[e["name"]])
+        specs.append(StreamSpec("base." + spec.name, spec.role, spec.coder, spec.count, spec.data))
+    if k > 1:
+        specs.append(offsets_stream(j, k))
+    return base_desc, specs
+
+
+def _offset_values(
+    base: Codec, base_desc: Description, description: Description, domain: Domain, labels, n_regions: int, eps_q: float,
+    k: int, perturb=None, device=None,
+) -> dict[str, Any]:
+    """``v = p + (s q + o)`` in float64 of an offset description, with torch on ``device`` when one is given."""
+    data = dict(description.streams)
+    if data.get("base.escapes") != b"":
+        raise DescriptionError("the base.escapes stream must be present and empty")
+    p, q = base.residual_parts(base_desc, domain)
+    if k > 1:
+        entry = next((e for e in description.header["streams"] if e["name"] == "offsets"), None)
+        if entry is None or "offsets" not in data:
+            raise DescriptionError("the offsets stream is missing")
+        j = read_offsets(data["offsets"], entry["coder"], n_regions, k)
+    else:
+        j = np.zeros(n_regions, dtype=np.int64)
+    step = 2.0 * eps_q
+    o = offset_table(step, k)[j][labels]
+    if perturb is not None:
+        p = np.asarray(perturb("p", p.copy()), dtype=np.float64)
+    if device is None:
+        v = p + (step * q + o)
+    else:
+        import torch
+
+        pt, qt, ot = (torch.from_numpy(np.ascontiguousarray(a)).to(device) for a in (p, q, o))
+        v = (pt + (qt.double() * step + ot)).cpu().numpy()
+    return {"v": v, "prediction": p, "codes": q, "offsets": j, "offset_count": k, "step": step}
+
+
 class _Wrapper(Codec):
     """Shared by the codecs that wrap a registered base codec: parameters, regions, base streams and the header."""
 
@@ -591,7 +659,9 @@ class _Wrapper(Codec):
         ]
         if not specs:
             raise DescriptionError("the description holds no base streams")
-        shifted = params.get("anchor") == "means" or int(params.get("offsets", 1)) > 1
+        shifted = params.get("mechanism") != "offset" and (
+            params.get("anchor") == "means" or int(params.get("offsets", 1)) > 1
+        )
         ab = params.get("anchor_base") if shifted else None
         if shifted and ab is None:
             raise DescriptionError("the description does not record the shifted base's header (anchor_base)")
@@ -672,7 +742,7 @@ class _Conserving(_Wrapper):
 
     # stage hooks ----------------------------------------------------------------------------------------------
     def _plan(self, params, domain, dtype, vmin, vmax, eps, tau, labels, kind):
-        beta = params.get("beta", 0.0)
+        beta = 0.0 if params.get("mechanism") == "offset" else params.get("beta", 0.0)
         return _Plan(params, domain, dtype, vmin, vmax, eps, tau, labels, kind, beta=beta, boxed=self._boxed)
 
     def encode(
@@ -696,6 +766,9 @@ class _Conserving(_Wrapper):
             if labels is None:
                 raise ValueError("regions 'given' needs labels")
             params["labels_sha256"] = _labels_sha256(labels)
+        direct = self._direct(x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind)
+        if direct is not None:
+            return direct
         betas = AUTO_BETAS if params.get("beta") == "auto" else [params.get("beta")]
         auto_anchor = params.get("anchor") == "auto"
         anchors = ("none", "means") if auto_anchor else [params.get("anchor")]
@@ -788,6 +861,18 @@ class _Conserving(_Wrapper):
         self._verify(desc, domain, x, plan, labels)
         return desc
 
+    def _direct(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
+        """A description that needs no trials over the projection's parameters, or None."""
+        return None
+
+    def _header_params(self, raw):
+        """The header's codec parameters, completed for descriptions written before a parameter existed."""
+        if self._anchors:
+            raw.setdefault("anchor", "none")  # descriptions written before the anchor existed
+        if self._offsetted:
+            raw.setdefault("offsets", 1)  # descriptions written before the offsets existed
+        return raw
+
     def _refine(self, plan, xf, v0b, box, mhat):
         raise NotImplementedError
 
@@ -843,12 +928,9 @@ class _Conserving(_Wrapper):
         """(header, validated parameters, plan, dtype) of a description, or DescriptionError."""
         h = self._check_header(description, domain)
         try:
-            raw = dict(h["codec"]["params"])
-            if self._anchors:
-                raw.setdefault("anchor", "none")  # descriptions written before the anchor existed
-            if self._offsetted:
-                raw.setdefault("offsets", 1)  # descriptions written before the offsets existed
-            params = type(self)._validate_params(raw)
+            params = type(self)._validate_params(self._header_params(dict(h["codec"]["params"])))
+        except DescriptionError:
+            raise
         except ValueError as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
@@ -857,11 +939,14 @@ class _Conserving(_Wrapper):
                 raise DescriptionError("the description carries no conservation record")
             if params["delta"] is None:
                 raise DescriptionError("the description does not record the decoder tolerance delta")
-            if params.get("beta") == "auto":
+            offset = params.get("mechanism") == "offset"
+            if offset and params.get("offset_count") is None:
+                raise DescriptionError("the description does not record offset_count")
+            if not offset and params.get("beta") == "auto":
                 raise DescriptionError("the description does not record the box share beta the encoder chose")
-            if params.get("anchor") == "auto":
+            if not offset and params.get("anchor") == "auto":
                 raise DescriptionError("the description does not record the anchor the encoder chose")
-            if params.get("offsets") == "auto":
+            if not offset and params.get("offsets") == "auto":
                 raise DescriptionError("the description does not record the offsets the encoder chose")
             dtype = np.dtype(h["value"]["dtype"])
             eps = float(h["bound"]["eps"])
@@ -964,7 +1049,15 @@ class CertifiedCodec(_Conserving):
     without ``offsets`` as 1; ``regions`` (``blocks``,
     ``leaves`` or ``given``) and ``block`` (16); ``functionals`` (1 or 3); ``target_prediction`` (``base`` when the
     base codec class has ``bit_exact_decode = True``, else ``neighbors``);
-    ``delta`` the decoder tolerance (default ``min(1e-6 * value_range, 1e-3 * eps)``).
+    ``delta`` the decoder tolerance (default ``min(1e-6 * value_range, 1e-3 * eps)``); ``mechanism`` (``"auto"``
+    default, ``"offset"``, ``"projection"``; see the module docstring): ``"auto"`` takes the projection for three
+    functionals, for a base without a residual grid, above 4096 offsets and when any of ``beta``, ``anchor`` or
+    ``offsets`` is given, the offsets otherwise; the header records the mechanism taken and a header without it is a
+    projection; ``offset_count`` (None: ``floor(eps_q W_max / tau') + 1``; a smaller count that leaves a region without
+    a conserving offset raises ValueError) and ``offset_choice`` (``"rate"``, the conserving offset that codes
+    cheapest, or ``"smallest-error"``). ``beta``, ``anchor``, ``offsets`` and ``target_prediction`` belong to the
+    projection. Under the offsets the streams are ``base.<name>`` (the base's at ``eps_q``, the residual re-coded and
+    the escapes empty) and, unless K is 1, ``offsets``.
     ``encode(values, domain, eps, *, tau, delta=None, eps_rel=None, value_range=None, labels=None)`` needs ``tau``;
     ``decode(description, domain, *, labels=None)`` needs the labels for ``given`` regions.
 
@@ -990,6 +1083,15 @@ class CertifiedCodec(_Conserving):
         if offsets != "auto" and (isinstance(offsets, bool) or not isinstance(offsets, (int, np.integer))
                                   or offsets not in OFFSET_COUNTS):
             raise ValueError(f"offsets must be 'auto' or one of {OFFSET_COUNTS}, got {offsets!r}")
+        mechanism = _take(params, "mechanism", "auto")
+        count = _take(params, "offset_count", None)
+        choice = _take(params, "offset_choice", "rate")
+        if mechanism not in MECHANISMS:
+            raise ValueError(f"mechanism must be one of {MECHANISMS}, got {mechanism!r}")
+        if choice not in ("rate", "smallest-error"):
+            raise ValueError(f"offset_choice must be 'rate' or 'smallest-error', got {choice!r}")
+        if count is not None:
+            count = _int(count, "offset_count", 1)
         exact = _take(params, "exact_regions", None)
         anchor = _take(params, "anchor", "auto")
         anchor_base = _take(params, "anchor_base", None)
@@ -1001,6 +1103,7 @@ class CertifiedCodec(_Conserving):
             out = {"beta": _num(beta, "beta", lo=0.0, hi=1.0, strict_lo=True, strict_hi=True)}
         if exact is not None:
             out["exact_regions"] = _int(exact, "exact_regions", 0)
+        out["mechanism"], out["offset_count"], out["offset_choice"] = mechanism, count, choice
         out["anchor"] = anchor
         out["offsets"] = offsets if offsets == "auto" else int(offsets)
         if anchor_base is not None:
@@ -1016,12 +1119,95 @@ class CertifiedCodec(_Conserving):
 
     @classmethod
     def _finish_params(cls, out, base_inst):
+        if out["mechanism"] == "offset":
+            why = []
+            if out["functionals"] != 1:
+                why.append("it holds one functional per region, not functionals=3")
+            if not base_inst.residual_grid:
+                why.append(f"the base {out['base']!r} has no residual grid")
+            given = [n for n in ("beta", "anchor", "offsets") if out[n] != "auto"]
+            given += [n for n in ("target_prediction", "exact_regions", "anchor_base") if out.get(n) is not None]
+            if given:
+                why.append(f"it takes no parameter of the projection: {', '.join(given)}")
+            if why:
+                raise ValueError("mechanism='offset' cannot run: " + "; ".join(why))
+            return  # target_prediction belongs to the projection
         super()._finish_params(out, base_inst)
         if out["offsets"] not in ("auto", 1) and not base_inst.value_grid:
             raise ValueError(
                 f"offsets={out['offsets']} needs a base codec that quantizes on a value grid; {out['base']!r} does not "
                 "(offsets='auto' then uses none)"
             )
+
+    # the offset mechanism ---------------------------------------------------------------------------------------
+    def _direct(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
+        """Resolve ``mechanism`` and, for the offsets, write the description; for the projection the parameters of
+        the offsets are dropped from the header and None goes back to the trials."""
+        if params["mechanism"] == "auto":
+            params["mechanism"] = "projection"
+            if (
+                params["functionals"] == 1 and all(params[n] == "auto" for n in ("beta", "anchor", "offsets"))
+                and self._base_codec(params).residual_grid
+            ):
+                plan = _Plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind, beta=0.0)
+                if (params["offset_count"] or offset_count(plan.eps_q, plan.w_max, plan.tau_p)) <= MAX_OFFSETS:
+                    params["mechanism"] = "offset"
+        if params["mechanism"] != "offset":
+            del params["offset_count"], params["offset_choice"]
+            return None
+        for name in ("beta", "anchor", "offsets", "target_prediction", "exact_regions", "anchor_base"):
+            params.pop(name, None)
+        return self._encode_one(x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind)
+
+    def _header_params(self, raw):
+        mechanism = raw.get("mechanism", "projection")  # descriptions written before the offsets mechanism
+        if mechanism == "auto":
+            raise DescriptionError("the description does not record the mechanism the encoder chose")
+        if mechanism == "offset":
+            return raw
+        raw["mechanism"] = mechanism
+        return super()._header_params(raw)
+
+    def _encode_one(self, x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind):
+        if params.get("mechanism") != "offset":
+            return super()._encode_one(x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind)
+        plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
+        k = params["offset_count"] or offset_count(plan.eps_q, plan.w_max, plan.tau_p)
+        base_desc, specs = _offset_specs(
+            self._base_codec(params), x, domain, plan.eps_q, plan.w, plan.labels, plan.n_regions, k, plan.tau_p,
+            params["offset_choice"],
+        )
+        params["offset_count"] = k
+        desc = make_description(
+            codec_id=self.id,
+            params=params,
+            domain=domain,
+            dtype=x.dtype.name,
+            value_min=vmin,
+            value_max=vmax,
+            eps=eps,
+            eps_rel=self._eps_rel(eps, eps_rel, value_range),
+            conservation={"tau": tau, "regions": kind, "n_regions": plan.n_regions, "weights": _weights_kind(domain)},
+            streams=specs,
+            prefixes=base_desc.header["prefixes"],
+        )
+        self._verify(desc, domain, x, plan, labels)
+        return desc
+
+    def _reconstruct(self, description: Description, domain: Domain, labels, perturb, platform=None, device=None):
+        h, params, plan, _ = self._prepare(description, domain, labels)
+        if params.get("mechanism") != "offset":
+            return super()._reconstruct(description, domain, labels, perturb, platform)
+        try:
+            base = self._base_codec(params)
+            base_desc = self._split_base(description, domain, params, plan.eps_q)
+            st = _offset_values(base, base_desc, description, domain, plan.labels, plan.n_regions, plan.eps_q,
+                                params["offset_count"], perturb, device)
+        except DescriptionError:
+            raise
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        return {**st, "plan": plan}
 
     # encoder side: refinement -----------------------------------------------------------------------------------
     def _accepted(self, plan, v0, box, mhat, mom_true):
@@ -1181,7 +1367,7 @@ class CertifiedCodec(_Conserving):
         platforms differ only in the projection of the same ``v0``: the pointwise bound holds on every platform, and
         the region integrals hold within the solver tolerance of the multiplier. A missing torch extra or device is an
         error (``pip install "teselado[learned]"``), never a fall back to numpy."""
-        platform = None
+        platform = dev = None
         if backend == "torch":
             if _perturb is not None:
                 raise ValueError("the decoder perturbation hook is a numpy-backend test hook")
@@ -1197,7 +1383,7 @@ class CertifiedCodec(_Conserving):
                 return project_torch(*a, device=dev)
         elif backend != "numpy":
             raise ValueError(f"unknown decode backend {backend!r}: use 'numpy' or 'torch'")
-        st = self._reconstruct(description, domain, labels, _perturb, platform)
+        st = self._reconstruct(description, domain, labels, _perturb, platform, dev)
         want = domain.shape if domain.shape is not None else (domain.n_values,)
         return st["v"].astype(st["plan"].dtype).reshape(want)
 
@@ -1209,6 +1395,9 @@ class CertifiedCodec(_Conserving):
         those streams less and their bits less. Only the streams up to the prefix are read by the base.
         """
         h, params, plan, _ = self._prepare(description, domain, labels)
+        if params.get("mechanism") == "offset":  # the offsets stream is last: the base's prefixes are unchanged
+            base = self._base_codec(params)
+            return base, self._split_base(description, domain, params, plan.eps_q, h["prefixes"]), None
         anchored = params.get("anchor") == "means"
         k_off = int(params.get("offsets", 1))
         data = dict(description.streams)
@@ -1243,11 +1432,15 @@ class CertifiedCodec(_Conserving):
 
 
 def recovery_inputs(description: Description, domain: Domain, *, labels=None, codec=None) -> dict[str, Any]:
-    """The arrays of the product's recovery fixture: what the browser needs to reproduce the projection.
+    """The arrays of the product's recovery fixture: what the browser needs to reproduce the recovery.
 
-    Returns ``v0`` (float64, after refinement), ``box`` (float64 per value), ``weights`` (float64), ``labels`` (int32),
-    ``targets`` (float64, R x K), ``expected_v`` (float64), ``expected_lambda`` (float64, R x K) and ``iterations``
-    (int), plus ``eps_q``, ``delta``, ``tau`` and, for K = 3, ``coords`` (the points the functionals use).
+    ``mechanism`` names it. Under the offsets the keys are ``prediction`` (p, float64), ``codes`` (q, int64),
+    ``offsets`` (int64 index per region), ``offset_count`` (K), ``step`` (s), ``weights``, ``labels`` (int32),
+    ``expected_v`` (float64, ``p + (s q + o)`` with ``o = (j - K // 2) s / K``), ``eps_q``, ``delta`` and ``tau``.
+    Under the projection it returns ``v0`` (float64, after refinement), ``box`` (float64 per value), ``weights``
+    (float64), ``labels`` (int32), ``targets`` (float64, R x K), ``expected_v`` (float64), ``expected_lambda``
+    (float64, R x K) and ``iterations`` (int), plus
+    ``eps_q``, ``delta``, ``tau`` and, for K = 3, ``coords`` (the points the functionals use).
 
     Descriptions of ``certified`` and of its subclasses (``tesela``) qualify. A description whose base carries trained
     state needs ``codec``, the instance holding that state (the default builds one from the header, stateless).
@@ -1264,7 +1457,23 @@ def recovery_inputs(description: Description, domain: Domain, *, labels=None, co
         raise DescriptionError(f"recovery inputs of a {h['codec']['id']!r} description need a codec of that id")
     st = codec._reconstruct(description, domain, labels, None)
     plan = st["plan"]
+    if "offsets" in st:
+        return {
+            "mechanism": "offset",
+            "prediction": st["prediction"],
+            "codes": st["codes"],
+            "offsets": st["offsets"],
+            "offset_count": int(st["offset_count"]),
+            "step": float(st["step"]),
+            "weights": plan.w.astype(np.float64),
+            "labels": plan.labels.astype(np.int32),
+            "expected_v": st["v"],
+            "eps_q": float(plan.eps_q),
+            "delta": float(plan.delta),
+            "tau": float(plan.tau),
+        }
     out = {
+        "mechanism": "projection",
         "v0": st["v0"].astype(np.float64),
         "box": st["box"].astype(np.float64),
         "weights": plan.w.astype(np.float64),

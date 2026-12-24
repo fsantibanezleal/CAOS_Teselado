@@ -84,7 +84,7 @@ def _certified(dtype, k_func, regions, seed=0):
     eps = 2e-3 * float(x.max() - x.min())
     tau = 0.4 * eps
     labels = _given_labels(x.shape) if regions == "given" else None
-    codec = get("certified", regions=regions, block=8, functionals=k_func, base="lorenzo")
+    codec = get("certified", regions=regions, block=8, functionals=k_func, base="lorenzo", mechanism="projection")
     desc = Description.from_bytes(codec.encode(x, dom, eps, tau=tau, labels=labels).to_bytes())
     return codec, desc, dom, x, eps, tau, labels
 

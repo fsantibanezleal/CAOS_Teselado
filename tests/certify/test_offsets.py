@@ -209,7 +209,7 @@ def test_auto_offsets_is_recorded_as_a_number_and_never_loses_to_one():
     one = get("certified", offsets=1, beta=0.08, anchor="none", block=8).encode(x, dom, eps, tau=tau)
     assert auto.header["codec"]["params"]["offsets"] in (1, 16)
     assert auto.payload_bits <= one.payload_bits
-    both = get("certified", block=8).encode(x, dom, eps, tau=tau)
+    both = get("certified", block=8, mechanism="projection").encode(x, dom, eps, tau=tau)
     assert both.header["codec"]["params"]["beta"] in AUTO_BETAS
 
 
