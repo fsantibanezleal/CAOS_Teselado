@@ -3,13 +3,18 @@
 ## [Unreleased]
 
 ### Added
+- The parameter `residual_coding` (`"plain"` or `"adaptive"`) of `lorenzo`, `legendre`, `patch-pca`, `shape-gain-vq`, `set-field`, `vqvae`, `fsq`, `rfsq` and `tessellation`: the integers of the residual coded by their differences or by entropy classes named on a pruned tree, never longer than one static table. The new stream coder `ans-classes`, the module `teselado.residual_coding` (with `class_map`, which reads the leaves and classes of a payload), and the description contract 1.2.0 (additive). `LearnedCodec.variant` for the other learned codecs.
 - The offset mechanism of `certified` and `tesela`: every region integral is held by the offset of the base codec's quantizer, with no projection, no transmitted targets, no tightened base and no refinement. Parameters `mechanism` (`"auto"`, `"offset"`, `"projection"`), `offset_count` and `offset_choice` (`"rate"`, `"smallest-error"`); the `offsets` stream (`ans-static` or packed `raw`); the core module `teselado.offsets`; `recovery_inputs` gains the key `mechanism` and, for the offsets, the prediction, codes, offsets and step.
 - The codec `offset-grid`: the base with offsets chosen for rate alone and no tolerance, the reference for the price of conservation.
 - The codec `running-budget`: each value's bound taken from the remaining error budget of its region (Jiao et al., doi:10.14778/3574245.3574255, Section 5.2), with the accumulated error taken by its absolute value. Parameters `level_base` and `early_share`; streams `levels` and `residual`.
 - The codec `restore`: a base codec at a finer bound, then source values stored exactly in every region out of tolerance (QPET, doi:10.14778/3742728.3742739, Section 5.4). Parameters `base`, `base_params` and `tighten`; stream `restored`.
 - `Codec.residual_grid`, `residual_parts`, `residual_stream` and `residual_layout` on `lorenzo`, `legendre`, `patch-pca`, `shape-gain-vq`, `vqvae`, `fsq`, `rfsq`, `set-field` and `tessellation`.
 
+### Fixed
+- `certified` over a trained `tessellation` (`CertifiedCodec.with_base`) refused to encode with a `DescriptionError` whenever the tree guard of the base kept a fixed tree, because its header did not record that tree; `tesela` was not affected. Every wrapper now records the tree its base kept ([issue 43](https://github.com/fsantibanezleal/CAOS_Teselado/issues/43)).
+
 ### Changed
+- `tessellation`, and so `tesela`, code their residual with `residual_coding="adaptive"` by default: every tree is optimized priced on the codes and on their differences, the description is never larger than the plain one and encoding takes longer. Give `residual_coding="plain"` for the bytes of 0.01.003. Every other codec defaults to `"plain"` and writes the bytes it wrote. Trained states are unchanged.
 - Default descriptions of `certified` over a base with a residual grid now use the offset mechanism and differ in bytes from those of 0.01.003; give `mechanism="projection"` (or any of `beta`, `anchor`, `offsets`) for the projection, which writes what 0.01.003 wrote plus `"mechanism": "projection"` in the header. Descriptions of earlier releases decode unchanged, and what `fit` trains is unchanged.
 - Documentation: the figures of the README and of `docs/` are those of release 0.01.003, or name the release they belong to, and cite public sources (tests of the repository, pull requests, issues, releases and papers); the development history covers releases 0.01.000 to 0.01.003.
 

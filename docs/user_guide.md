@@ -54,6 +54,45 @@ assert np.abs(y.astype("float64") - x).max() <= eps
 
 `bpv` is the payload bits per value, the header excluded. The decoded field has the source dtype and shape.
 
+### Coding the residual by differences and classes
+
+Where the spread of the residual changes across a field, `residual_coding="adaptive"` lets the encoder code it by its
+differences or with a few entropy classes, and it is never longer than the default ([codecs.md](codecs.md#coding-the-residual)).
+
+```python
+import numpy as np
+from teselado.codecs import get
+from teselado.domain import Domain
+from teselado.residual_coding import class_map, scan_layout
+
+rng = np.random.default_rng(0)
+x = np.cumsum(rng.normal(size=(256, 128)), axis=0)
+x[128:] += 8.0 * rng.normal(size=(128, 128))     # the lower half is much rougher than the upper one
+x = x.astype("float32")
+domain = Domain.grid(x.shape)
+eps = 1e-3 * float(x.max() - x.min())
+
+for mode in ("plain", "adaptive"):
+    desc = get("lorenzo", residual_coding=mode).encode(x, domain, eps)
+    coder = desc.header["streams"][0]["coder"]
+    print(mode, coder, len(desc.stream("residual")), "bytes of residual")
+    y = get("lorenzo").decode(desc, domain)        # the decoder needs no parameter
+    assert np.abs(y.astype("float64") - x).max() <= eps
+
+info = class_map(desc.stream("residual"), scan_layout(domain))
+print("classes:", info["n_classes"], "leaves:", len(info["leaves"]), "differences:", info["differences"])
+```
+
+It prints:
+
+```
+plain ans-static 29177 bytes of residual
+adaptive ans-classes 26584 bytes of residual
+classes: 2 leaves: 8 differences: True
+```
+
+A trained learned codec switches without retraining, `codec.variant(residual_coding="adaptive")`, over the same state.
+
 ## 2. Domains
 
 A domain says where the values live and gives the quadrature weights. All domains hash their content, and a description

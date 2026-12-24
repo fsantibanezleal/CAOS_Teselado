@@ -24,7 +24,8 @@ def _registry():
 
 
 def _build(cid, domain):
-    codec = get(cid, **P.TINY.get(cid, {}))
+    params = {"residual_coding": "plain"} if cid == "tessellation" else {}  # its default is adaptive
+    codec = get(cid, **P.TINY.get(cid, {}), **params)
     if hasattr(codec, "init_untrained"):
         codec.init_untrained(-2.0, 2.0, seed=5)
     elif getattr(codec, "trainable", False):

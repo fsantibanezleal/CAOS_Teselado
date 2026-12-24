@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from contextlib import contextmanager
 from typing import Any, Callable
 
 import numpy as np
@@ -54,6 +55,7 @@ from teselado.description import Description, DescriptionError, StreamSpec, make
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
 from teselado.offsets import choose, offset_count, offset_table, offsets_stream, read_offsets
+from teselado.residual_coding import header_params
 from teselado.tree import KdTree
 
 _EPS64 = 2.220446049250313e-16
@@ -571,6 +573,21 @@ def _offset_values(
     return {"v": v, "prediction": p, "codes": q, "offsets": j, "offset_count": k, "step": step}
 
 
+@contextmanager
+def recording_base(base: Codec, params: dict[str, Any]):
+    """While a wrapper encodes with ``base``: a base whose encoder may keep a fixed tree (the tree guard of the
+    tessellation) writes that tree into ``params["base_params"]``, and the wrapper's decoder reads its streams with it.
+    """
+    guarded = hasattr(base, "_wrapper_params")
+    if guarded:
+        base._wrapper_params = params
+    try:
+        yield
+    finally:
+        if guarded:
+            base._wrapper_params = None
+
+
 class _Wrapper(Codec):
     """Shared by the codecs that wrap a registered base codec: parameters, regions, base streams and the header."""
 
@@ -822,7 +839,8 @@ class _Conserving(_Wrapper):
             if off is not None:
                 shifted = shifted - off
             try:
-                base_desc = base.encode(shifted.reshape(x.shape), domain, plan.eps_q)
+                with recording_base(base, params):
+                    base_desc = base.encode(shifted.reshape(x.shape), domain, plan.eps_q)
             except ValueError as exc:
                 refused = _AnchorRefused if m is not None else _OffsetsRefused
                 raise refused(f"the base codec {params['base']!r} refuses float64 input: {exc}") from exc
@@ -831,7 +849,8 @@ class _Conserving(_Wrapper):
             edtype = np.dtype(hv["dtype"])
             v0b = _add_back(base.decode(base_desc, domain).reshape(-1).astype(np.float64), m, off)
         else:
-            base_desc = base.encode(x, domain, plan.eps_q)
+            with recording_base(base, params):
+                base_desc = base.encode(x, domain, plan.eps_q)
             v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
         esc, _ = EscapeCoder.decode(base_desc.stream("escapes"), edtype)
         box = np.full(xf.size, plan.b, dtype=np.float64)
@@ -847,7 +866,7 @@ class _Conserving(_Wrapper):
             params["exact_regions"] = n_exact
         desc = make_description(
             codec_id=self.id,
-            params=params,
+            params=header_params(params),
             domain=domain,
             dtype=x.dtype.name,
             value_min=vmin,
@@ -1173,14 +1192,15 @@ class CertifiedCodec(_Conserving):
             return super()._encode_one(x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind)
         plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
         k = params["offset_count"] or offset_count(plan.eps_q, plan.w_max, plan.tau_p)
-        base_desc, specs = _offset_specs(
-            self._base_codec(params), x, domain, plan.eps_q, plan.w, plan.labels, plan.n_regions, k, plan.tau_p,
-            params["offset_choice"],
-        )
+        base = self._base_codec(params)
+        with recording_base(base, params):
+            base_desc, specs = _offset_specs(
+                base, x, domain, plan.eps_q, plan.w, plan.labels, plan.n_regions, k, plan.tau_p, params["offset_choice"]
+            )
         params["offset_count"] = k
         desc = make_description(
             codec_id=self.id,
-            params=params,
+            params=header_params(params),
             domain=domain,
             dtype=x.dtype.name,
             value_min=vmin,

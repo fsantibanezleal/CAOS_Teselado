@@ -20,6 +20,7 @@ from teselado.codecs.residual import (
 from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
+from teselado.residual_coding import pop_mode, scan_layout
 
 _KS = (0, 1, 2, 4, 8, 16, 32)  # numbers of components tried
 _STEPS = (0.5, 1.0, 2.0, 4.0)  # coefficient step, in units of eps times the patch side
@@ -52,9 +53,10 @@ class PatchPcaCodec(TrainableMixin, Codec):
         sha = cls._pop_state_sha(params)
         patch = check_patch_param(params, "patch", 8, 2, 32)
         comps = check_patch_param(params, "max_components", 32, 1, 512)
+        mode = pop_mode(params)
         if params:
             raise ValueError(f"unknown patch-pca parameters {sorted(params)}")
-        out: dict[str, Any] = {"patch": patch, "max_components": comps}
+        out: dict[str, Any] = {"patch": patch, "max_components": comps, **mode}
         if sha is not None:
             out["state_sha256"] = sha
         return out
@@ -101,8 +103,10 @@ class PatchPcaCodec(TrainableMixin, Codec):
             coef_bytes = encode_ints(coefs.reshape(-1))
             total = len(coef_bytes) + len(res.data)
             if best is None or total < best[0]:
-                best = (total, k, si, coef_bytes, res, coefs.size)
-        _, k, si, coef_bytes, res, ncoef = best
+                best = (total, k, si, coef_bytes, res, coefs.size, pred)
+        _, k, si, coef_bytes, res, ncoef, pred = best
+        if self.residual_mode != "plain":  # the pair is chosen on the plain residual, so it codes no more than plain
+            res = code_residual(u, pred, eps, scan_layout(domain), self.residual_mode)[0]
         return [
             StreamSpec("side", "side", "raw", 2, bytes([k, si])),
             StreamSpec("symbols.mean", "symbols", "ans-static", int(mhat.size), mean_bytes),
@@ -111,7 +115,8 @@ class PatchPcaCodec(TrainableMixin, Codec):
         ]
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
-        return decode_residual(self._prediction(streams, domain, eps, params), streams, eps).astype(dtype)
+        pred = self._prediction(streams, domain, eps, params)
+        return decode_residual(pred, streams, eps, scan_layout(domain)).astype(dtype)
 
     def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         self._need_state(domain, params)

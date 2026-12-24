@@ -26,6 +26,7 @@ the mean index to the previous leaf), ``gains``, ``bounds`` (per leaf the bound 
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any, Callable
 
 import numpy as np
@@ -36,13 +37,14 @@ from vector_quantize_pytorch import ResidualFSQ
 from teselado import tessellate as T
 from teselado.certify import CertifiedCodec
 from teselado.codecs.base import register
-from teselado.codecs.residual import check_patch_param, code_residual, decode_residual, residual_codes
+from teselado.codecs.residual import check_patch_param, decode_residual, residual_codes
 from teselado.description import Description, DescriptionError, StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
 from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains
 from teselado.learned.nets import FilmSiren, SetEncoder, deterministic_cpu
 from teselado.quantize import dequantize, dual_quantize
+from teselado.residual_coding import encode_codes, pop_mode, scan_layout, value_bits
 
 FSQ_LEVELS = (8, 8, 8, 5, 5, 5)
 ARCHITECTURE = "residual-set-field"
@@ -150,6 +152,36 @@ def _pad(coords_list, counts, positions):
     return torch.from_numpy(c), torch.from_numpy(m)
 
 
+def differenced(data: T.NodeData, layout) -> T.NodeData:
+    """The node data with every code replaced by its first differences along the scan layout, taken among the codes of
+    its depth: per depth and level the codes of that depth's nodes are put in their places (a cell whose branch ended
+    above holds those of the deepest candidate node that has it), differenced and read back per node."""
+    tree, (shape, perm) = data.tree, layout
+    cand = tree.candidates
+    places = []  # per depth, ascending: (value indices, positions in ``codes``)
+    for depth in np.unique(tree.depth[cand]):
+        nodes = cand[tree.depth[cand] == depth]
+        at = np.concatenate([tree.indices(n) for n in nodes])
+        src = np.concatenate([np.arange(data.ptr[n], data.ptr[n + 1]) for n in nodes])
+        places.append((at, src))
+    n_levels = data.codes.shape[0]
+    full = np.zeros((n_levels, tree.n_values), dtype=np.int64)
+    for at, src in reversed(places):  # where no shallower depth reaches, the shallowest candidate that holds the cell
+        full[:, at] = data.codes[:, src]
+    out = np.empty_like(data.codes)
+    for at, src in places:
+        full[:, at] = data.codes[:, src]
+        d = (full if perm is None else full[:, perm]).reshape((n_levels, *shape))
+        for axis in range(1, d.ndim):
+            d = np.diff(d, axis=axis, prepend=0)
+        d = d.reshape(n_levels, -1)
+        if perm is not None:
+            d, scanned = np.empty_like(d), d
+            d[:, perm] = scanned
+        out[:, src] = d[:, at]
+    return replace(data, codes=out)
+
+
 def _check_param_bool(params: dict[str, Any], key: str, default: bool) -> bool:
     v = params.pop(key, default)
     if not isinstance(v, bool):
@@ -198,7 +230,9 @@ class TessellationCodec(LearnedCodec):
     ``l_max`` (1024) and ``l_min`` (64) on meshes and point clouds; the ablation switches ``adapt_tree`` and
     ``adapt_levels`` (True) with ``fixed_patch`` and ``fixed_levels``; ``iterations`` (2) of the pruning; ``tree_guard``
     (True): with ``adapt_tree`` the encoder also codes the field with every fixed tree of the patch range and keeps the
-    description with the fewest payload bits (see :meth:`encode`).
+    description with the fewest payload bits (see :meth:`encode`); ``residual_coding`` (``"adaptive"``): the residual is
+    coded by differences and entropy classes where that is shorter (:mod:`teselado.residual_coding`) and every tree is
+    priced both ways; ``"plain"`` is one static table over the codes.
     ``architecture`` and the ``state_sha256`` of a description are records. The switches are encode-time choices: they
     are not part of the state.
     """
@@ -208,12 +242,16 @@ class TessellationCodec(LearnedCodec):
     KINDS = ("grid", "latlon", "mesh2d", "pointcloud")
     default_batch = 32
     multi_domain = True
+    _VARIANT_DROP = ("prefix_delta",)
+    _VARIANT_SAME_ARCH = False
 
     def __init__(self, **params: Any) -> None:
         self._perturb: Callable[[np.ndarray], np.ndarray] | None = None  # test hook: noise on the network output
         self._pending: dict[str, Any] | None = None
         self._last_record: dict[str, Any] | None = None
-        self._wrapper_params: dict[str, Any] | None = None  # the params of a certified encode that wraps this base
+        self._cache: dict[Any, Any] | None = None  # node data and streams shared by the two pricings of one tree
+        self._priced = "codes"  # what the node costs of the current trial are priced on
+        self._wrapper_params: dict[str, Any] | None = None  # set by certify.recording_base
         self._val_track: dict[str, Any] = {"rel": math.inf, "per": None}
         self._trees = DomainCache()  # candidate trees, points and training contexts: 64 domains at most each
         self._pts = DomainCache()
@@ -249,6 +287,7 @@ class TessellationCodec(LearnedCodec):
             "fixed_patch": _check_opt_int(params, "fixed_patch", 2, 65536),
             "fixed_levels": _check_opt_int(params, "fixed_levels", 0, 8),
             "iterations": check_patch_param(params, "iterations", 2, 1, 4),
+            **pop_mode(params, "adaptive"),
         }
         delta = params.pop("prefix_delta", None)
         if params:
@@ -276,17 +315,6 @@ class TessellationCodec(LearnedCodec):
     def _build_module(self) -> ResidualSetField:
         p = self._params
         return ResidualSetField(p["width"], p["siren_width"], p["n_quantizers"], p["fsq_levels"])
-
-    def variant(self, **changes: Any) -> "TessellationCodec":
-        """A codec with other parameters (the encode-time switches, the patch range) over the same state."""
-        params = {k: v for k, v in self._params.items() if k not in ("state_sha256", "prefix_delta")}
-        params.update(changes)
-        new = type(self)(**params)
-        if self._state is not None:
-            new._module, new._lo, new._hi = self._module, self._lo, self._hi
-            new._set_state(self._meta, self._state)
-            new.training_record = self.training_record
-        return new
 
     # geometry -----------------------------------------------------------------------------------------------------
     def _points(self, domain: Domain) -> np.ndarray:
@@ -400,11 +428,26 @@ class TessellationCodec(LearnedCodec):
         u = x.astype(np.float64).reshape(-1)
         span = float(u.max() - u.min())
         delta = PREFIX_DELTA_REL * span
-        data = self._node_data(module, u, tree, pts, eps, delta)
+        cache = self._cache if self._cache is not None else {}
+        if "data" not in cache:
+            cache["data"] = self._node_data(module, u, tree, pts, eps, delta)
+        data = cache["data"]
+        if self._priced == "differences":
+            data = differenced(data, scan_layout(domain))
         res = T.optimize(
             data, adapt_levels=p["adapt_levels"], fixed_levels=p["fixed_levels"], iterations=p["iterations"]
         )
         leaves, levels = res.leaves, res.levels
+        key = (leaves.tobytes(), levels.tobytes())
+        if key not in cache:  # both pricings may choose one tessellation: its streams are built once
+            cache[key] = self._streams(module, pts, u, data, tree, leaves, levels, eps, delta, domain)
+        specs, prefixes = cache[key]
+        self._pending = {"prefixes": [dict(e) for e in prefixes], "delta": delta,
+                         "record": self._record(res, data, tree)}
+        return list(specs)
+
+    def _streams(self, module, pts, u, data, tree, leaves, levels, eps, delta, domain):
+        """The streams and header prefixes of one tessellation."""
         flags, n_flags = T.encode_tree(tree, leaves)
         j_g = np.where(levels >= 1, data.j_g[leaves], 0)
         lv = _Leaves(tree, leaves, levels, data.i_m[leaves], j_g, None, data.digits[leaves], None)
@@ -440,13 +483,12 @@ class TessellationCodec(LearnedCodec):
             sel = levels > k
             sym = lv.digits[sel, k, :].reshape(-1)
             specs.append(StreamSpec(f"symbols.q{k}", "symbols", "ans-static", int(sym.size), encode_ints(sym)))
-        specs += code_residual(u, flat_pred, eps)
-        self._pending = {
-            "prefixes": self._prefixes(specs, levels, jb, eps, q_max),
-            "delta": delta,
-            "record": self._record(res, data, tree),
-        }
-        return specs
+        layout = scan_layout(domain)
+        coder, residual = encode_codes(
+            residual_codes(u, flat_pred, eps), layout, differences=False, mode=self.residual_mode
+        )
+        specs.append(StreamSpec("residual", "residual", coder, int(u.size), residual))
+        return specs, self._prefixes(specs, levels, jb, eps, q_max)
 
     @staticmethod
     def _prefixes(specs, levels, jb, eps, q_max) -> list[dict[str, Any]]:
@@ -474,6 +516,8 @@ class TessellationCodec(LearnedCodec):
         return out
 
     def _record(self, res: T.OptimizeResult, data: T.NodeData, tree: T.CandidateTree) -> dict[str, Any]:
+        """What the pruning did. ``estimate_by_stream`` stays an estimate under one static table per stream: under
+        ``adaptive`` the residual is coded in its cheapest form, which may be classes."""
         dec = tree.decision_nodes
         its = []
         for pr in res.iterations:
@@ -528,9 +572,28 @@ class TessellationCodec(LearnedCodec):
             by[key] = by.get(key, 0) + 8 * len(d)
         rec["actual_by_stream"] = by
 
+    def _encode_priced(self, values, domain: Domain, eps: float, **kwargs: Any) -> list[tuple]:
+        """This codec's own tree choice, without the guard: ``(priced_on, description, record)`` for the node costs
+        priced on the codes and, under ``adaptive``, on their differences. The network runs once for both."""
+        adaptive = self.residual_mode == "adaptive"
+        self._cache, out = {}, []
+        try:
+            for priced in ("codes", "differences") if adaptive else ("codes",):
+                self._priced = priced
+                desc = self._encode_one_tree(values, domain, eps, **kwargs)
+                rec = self._last_record
+                assert rec is not None
+                if adaptive:
+                    rec["priced_on"] = priced
+                out.append((priced, desc, rec))
+        finally:
+            self._cache, self._priced = None, "codes"
+        return out
+
     def _fixed_codec(self, patch: int) -> "TessellationCodec":
         """The codec of the same weights and parameters that codes with the one fixed tree of ``patch``."""
         fixed = self.variant(adapt_tree=False, fixed_patch=int(patch))
+        assert isinstance(fixed, TessellationCodec)
         fixed._perturb = self._perturb
         fixed._trees, fixed._pts = self._trees, self._pts  # the candidate trees are keyed by domain and range
         return fixed
@@ -543,29 +606,43 @@ class TessellationCodec(LearnedCodec):
         ``p_min`` to ``p_max`` on grids and from ``l_min`` to ``l_max`` on meshes and point clouds) and returns the
         description with the fewest payload bits: a tie keeps the pruned tree, then the smaller patch. The pruning
         minimizes an estimate of the coded bits, so a fixed tree can code fewer; the guard makes the description at most
-        the size of every fixed tree of the range."""
+        the size of every fixed tree of the range.
+
+        Under ``residual_coding="adaptive"`` every one of these trees is optimized twice, its node costs priced on the
+        residual codes and on their differences, and the fewest bits of all of them are kept; a tie keeps the pruned
+        tree priced on codes, then the pruned one priced on differences, then the smaller patch. The description is
+        never larger than the plain one of the same field."""
         p = self._params
         if not (p["adapt_tree"] and p["tree_guard"]):
-            return self._encode_one_tree(values, domain, eps, **kwargs)
-        best = self._encode_one_tree(values, domain, eps, **kwargs)
-        rec = self._last_record
-        assert rec is not None
-        cands = [{"tree": "pruned", "patch": None, "payload_bits": int(best.payload_bits)}]
+            _, best, rec = min(self._encode_priced(values, domain, eps, **kwargs), key=lambda t: t[1].payload_bits)
+            self._last_record = rec
+            return best
         hi, lo = (p["p_max"], p["p_min"]) if domain.shape is not None else (p["l_max"], p["l_min"])
-        kept: dict[str, Any] = {"tree": "pruned", "patch": None}
-        for s in T.fixed_patch_sizes(lo, hi):
-            desc = self._fixed_codec(s).encode(values, domain, eps, **kwargs)
-            cands.append({"tree": "fixed", "patch": int(s), "payload_bits": int(desc.payload_bits)})
-            if desc.payload_bits < best.payload_bits:
-                best, kept = desc, {"tree": "fixed", "patch": int(s)}
-        if kept["tree"] == "fixed" and self._wrapper_params is not None:
+        trees = [("pruned", None)] + [("fixed", int(s)) for s in T.fixed_patch_sizes(lo, hi)]
+        cands, pruned, best = [], {}, None
+        for tree, patch in trees:
+            codec = self if tree == "pruned" else self._fixed_codec(patch)
+            for priced, desc, rec in codec._encode_priced(values, domain, eps, **kwargs):
+                entry = {"tree": tree, "patch": patch, "payload_bits": int(desc.payload_bits)}
+                if self.residual_mode == "adaptive":
+                    entry["priced_on"] = priced
+                cands.append(entry)
+                if tree == "pruned":
+                    pruned[priced] = rec
+                if best is None or desc.payload_bits < best[0].payload_bits:
+                    best = (desc, tree, patch, priced)
+        desc, tree, patch, priced = best
+        rec = pruned[priced]  # the pruned tree priced as the description kept
+        if tree == "fixed" and self._wrapper_params is not None:
             # the certified wrapper records the base parameters its decoder rebuilds the base with
             wp = self._wrapper_params
-            wp["base_params"] = {**wp["base_params"], "adapt_tree": False, "fixed_patch": kept["patch"]}
-        rec["guard"] = {"kept": kept["tree"], "patch": kept["patch"], "candidates": cands}
-        self._set_actual(rec, best)
+            wp["base_params"] = {**wp["base_params"], "adapt_tree": False, "fixed_patch": patch}
+        rec["guard"] = {"kept": tree, "patch": patch, "candidates": cands}
+        if self.residual_mode == "adaptive":
+            rec["priced_on"] = priced
+        self._set_actual(rec, desc)
         self._last_record = rec
-        return best
+        return desc
 
     def encode_with_record(self, values, domain: Domain, eps: float, **kwargs: Any):
         """``(description, record)``: the record holds, per pruning iteration and decision node, its descriptor,
@@ -617,7 +694,7 @@ class TessellationCodec(LearnedCodec):
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
         pred = self._prediction(streams, domain, eps, params)
         want = domain.shape if domain.shape is not None else (domain.n_values,)
-        return decode_residual(pred.reshape(want), streams, eps).astype(dtype)
+        return decode_residual(pred.reshape(want), streams, eps, scan_layout(domain)).astype(dtype)
 
     def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         module = self._need_module(domain, params)
@@ -709,7 +786,9 @@ class TessellationCodec(LearnedCodec):
             lv = self._read(streams, domain, params, None)
             if "residual" not in streams:
                 raise ValueError("the residual stream is missing")
-            res = decode_ints(streams["residual"], domain.n_values)
+            layout = scan_layout(domain)
+            res_bits = value_bits(streams["residual"], layout, differences=False)
+            classed = streams["residual"][:1] == b"\x00"
         except DescriptionError:
             raise
         except ValueError as exc:
@@ -750,14 +829,18 @@ class TessellationCodec(LearnedCodec):
             full = np.zeros(n)
             full[sel] = per
             ideal[f"symbols.q{k}"] = full
-        ideal["residual"] = np.bincount(label, weights=T.ideal_bits(res), minlength=n)
+        ideal["residual"] = np.bincount(label, weights=res_bits, minlength=n)
         names = [nm for nm, _ in description.streams if nm != "escapes"]
         out["stream_names"] = np.array(names)
         sizes = dict((nm, d) for nm, d in description.streams)
         out["stream_bits"] = np.array([8 * len(sizes[nm]) for nm in names], dtype=np.int64)
-        out["table_bits"] = np.array(
-            [0 if nm == "tree" else 8 * T.stream_table_bytes(sizes[nm]) for nm in names], dtype=np.int64
+        table = {nm: 0 if nm == "tree" else 8 * T.stream_table_bytes(sizes[nm]) for nm in names if nm != "residual"}
+        # a classed residual holds several tables, the tree and the leaf classes: all it has beyond its symbols' bits
+        table["residual"] = (
+            max(int(8 * len(sizes["residual"]) - res_bits.sum()), 0) if classed
+            else 8 * T.stream_table_bytes(sizes["residual"])
         )
+        out["table_bits"] = np.array([table[nm] for nm in names], dtype=np.int64)
         for nm in names:
             out[f"ideal_bits.{nm}"] = ideal[nm]
         return out
@@ -938,16 +1021,6 @@ class TeselaCodec(CertifiedCodec):
 
     def _sync(self) -> None:
         self._params["base_params"] = self.base.params
-
-    def _encode_one(self, x, domain, eps, tau, params, *args: Any):
-        """The certified encode of one trial. The base encoder may keep a fixed tree (the tree guard): the header then
-        records the base parameters that tree needs, which the decoder rebuilds the base with."""
-        base = self.base
-        base._wrapper_params = params
-        try:
-            return super()._encode_one(x, domain, eps, tau, params, *args)
-        finally:
-            base._wrapper_params = None
 
     def fit(self, samples, domain: Domain, **kwargs: Any):
         rec = self.base.fit(samples, domain, **kwargs)

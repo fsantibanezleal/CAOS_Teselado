@@ -82,7 +82,7 @@ CERTIFIED = {
 def make(cid: str, params: dict, domain: Domain, state: Path | None = None):
     """A codec ready for the domain: trainable ones load ``state`` or are created from the training fields."""
     if cid == "tesela":
-        base = make("tessellation", {}, domain, state)
+        base = make("tessellation", {"residual_coding": "plain"}, domain, state)  # as release 0.1.3 coded it
         from teselado.learned.tessellation import TeselaCodec
 
         return TeselaCodec.with_base(base, **params)

@@ -10,6 +10,7 @@ from teselado.description import Description, DescriptionError, StreamSpec, make
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
 from teselado.quantize import verify_bound
+from teselado.residual_coding import decode_codes, encode_codes, header_params, scan_layout
 
 _REGISTRY: dict[str, type["Codec"]] = {}
 
@@ -142,7 +143,7 @@ class Codec(ABC):
                 eps_rel = eps / span
         return make_description(
             codec_id=self.id,
-            params=self._params,
+            params=header_params(self._params),
             domain=domain,
             dtype=x.dtype.name,
             value_min=lo,
@@ -206,17 +207,24 @@ class Codec(ABC):
             raise DescriptionError(f"cannot decode the streams: {exc}") from exc
         return np.asarray(p, dtype=np.float64).reshape(-1), np.asarray(q, dtype=np.int64).reshape(-1)
 
+    @property
+    def residual_mode(self) -> str:
+        """``"plain"`` or ``"adaptive"``: how this codec's encoder codes the integers of its residual. A decoder never
+        needs it, the payload says its own form."""
+        return self._params.get("residual_coding", "plain")
+
     def residual_stream(self, q, domain: Domain) -> StreamSpec:
         """The ``residual`` stream of the codes ``q`` (flat, in value order)."""
         self._need_grid()
         codes = np.asarray(q, dtype=np.int64).reshape(-1)
-        return StreamSpec("residual", "residual", "ans-static", int(codes.size), encode_ints(codes))
+        coder, data = encode_codes(codes, scan_layout(domain), differences=False, mode=self.residual_mode)
+        return StreamSpec("residual", "residual", coder, int(codes.size), data)
 
     def residual_layout(self, domain: Domain):
-        """None when the entropy coder sees the codes themselves, else ``(shape, permutation or None)``: it sees the
+        """None when the entropy coder sees the codes themselves, else ``(shape, permutation or None)``: it may see the
         differences of the codes, permuted, along every axis of the shape."""
         self._need_grid()
-        return None
+        return scan_layout(domain) if self.residual_mode == "adaptive" else None
 
     def _prediction(
         self, streams: dict[str, bytes], domain: Domain, eps: float, params: dict[str, Any]
@@ -227,7 +235,7 @@ class Codec(ABC):
     def _codes(self, streams: dict[str, bytes], domain: Domain, eps: float) -> np.ndarray:
         if "residual" not in streams:
             raise ValueError("the residual stream is missing")
-        return decode_ints(streams["residual"], domain.n_values)
+        return decode_codes(streams["residual"], scan_layout(domain), differences=False)
 
     def decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
         """The field decoded from the leading streams of ``prefixes[level]``; a codec without prefixes refuses."""
