@@ -166,3 +166,16 @@ def test_tightened_bound_works_over_a_trained_set_field():
     y = codec.decode(Description.from_bytes(desc.to_bytes()), DOM)
     assert np.abs(y.astype(float) - x).max() <= eps
     assert desc.header["codec"]["params"]["base_params"]["state_sha256"] == base.state_sha256
+
+
+@pytest.mark.parametrize("cid, kw", [("certified", {}), ("certified", {"mechanism": "projection", "beta": 0.05}),
+                                     ("certified", {"offset_choice": "smallest-error"}),
+                                     ("certified", {"target_prediction": "neighbors"}), ("lsq-projection", {})])
+def test_a_codec_built_from_the_params_of_another_is_the_same_codec(cid, kw):
+    """The values ``params`` resolved itself do not count as asked for."""
+    x = _field()
+    eps, tau = _setup(x)
+    first = get(cid, block=8, **kw)
+    again = get(cid, **first.params)
+    assert again.params == first.params
+    assert again.encode(x, DOM, eps, tau=tau).to_bytes() == first.encode(x, DOM, eps, tau=tau).to_bytes()

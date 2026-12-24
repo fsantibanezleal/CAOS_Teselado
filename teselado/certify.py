@@ -70,6 +70,14 @@ MECHANISMS = ("auto", "offset", "projection")
 MAX_OFFSETS = 4096  # ``mechanism="auto"`` takes the projection above this many offsets
 
 
+class _Resolved(str):
+    """A value a codec chose itself, as ``params`` reports it: passed back to a constructor it counts as not given."""
+
+
+def _asked(value: Any) -> Any:
+    return None if isinstance(value, _Resolved) else value
+
+
 # regions -----------------------------------------------------------------------------------------------------------
 def regions_for(domain: Domain, kind: str = "blocks", block: int = 16, labels=None) -> tuple[np.ndarray, int]:
     """Labels (int64, one per value) and the number of regions.
@@ -768,7 +776,7 @@ class _Conserving(_Wrapper):
     @classmethod
     def _validate_own(cls, params):
         k_func = _take(params, "functionals", 1)
-        mode = _take(params, "target_prediction", None)
+        mode = _asked(_take(params, "target_prediction", None))
         out = {"functionals": k_func}
         if k_func not in (1, 3) or isinstance(k_func, bool):
             raise ValueError(f"functionals must be 1 or 3, got {k_func!r}")
@@ -785,7 +793,8 @@ class _Conserving(_Wrapper):
     @classmethod
     def _finish_params(cls, out, base_inst):
         if out["target_prediction"] is None:
-            out["target_prediction"] = "base" if getattr(type(base_inst), "bit_exact_decode", False) else "neighbors"
+            exact = getattr(type(base_inst), "bit_exact_decode", False)
+            out["target_prediction"] = _Resolved("base" if exact else "neighbors")
 
     # stage hooks ----------------------------------------------------------------------------------------------
     def _plan(self, params, domain, dtype, vmin, vmax, eps, tau, labels, kind):
@@ -1134,7 +1143,7 @@ class CertifiedCodec(_Conserving):
             raise ValueError(f"offsets must be 'auto' or one of {OFFSET_COUNTS}, got {offsets!r}")
         mechanism = _take(params, "mechanism", "auto")
         count = _take(params, "offset_count", None)
-        choice = _take(params, "offset_choice", None)
+        choice = _asked(_take(params, "offset_choice", None))
         if mechanism not in MECHANISMS:
             raise ValueError(f"mechanism must be one of {MECHANISMS}, got {mechanism!r}")
         if choice not in (None, "rate", "smallest-error"):
@@ -1168,14 +1177,14 @@ class CertifiedCodec(_Conserving):
 
     def __init__(self, **params: Any) -> None:
         names = ("offset_count", "offset_choice", "target_prediction")
-        given = frozenset(n for n in names if params.get(n) is not None)
+        given = frozenset(n for n in names if _asked(params.get(n)) is not None)
         super().__init__(**params)
         self._given = given  # ``params`` holds the resolved values; which were asked for decides the mechanism
 
     @classmethod
     def _finish_params(cls, out, base_inst):
         named = [n for n in ("offset_count", "offset_choice") if out[n] is not None]
-        out["offset_choice"] = out["offset_choice"] or "rate"
+        out["offset_choice"] = out["offset_choice"] or _Resolved("rate")
         if out["mechanism"] == "offset" or named:
             why = []
             if out["mechanism"] == "projection":
