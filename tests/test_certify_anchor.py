@@ -91,7 +91,7 @@ def _check_holds(codec, desc, x, dom, eps, tau, labels, lab, n_regions):
 def test_anchor_keeps_bound_and_integrals(case, anchor):
     _, x, dom, params, labels = case
     eps, tau, lab, n_regions = _eps_tau(x, dom, params, labels)
-    codec = get("certified", anchor=anchor, **params)
+    codec = get("certified", mechanism="projection", anchor=anchor, **params)  # the anchor is its own
     desc = codec.encode(x, dom, eps, tau=tau, labels=labels)
     _check_holds(codec, desc, x, dom, eps, tau, labels, lab, n_regions)
     chosen = desc.header["codec"]["params"]["anchor"]

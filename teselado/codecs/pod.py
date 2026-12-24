@@ -45,6 +45,7 @@ class PatchPcaCodec(TrainableMixin, Codec):
 
     id = "patch-pca"
     bit_exact_decode = False
+    residual_grid = True
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -110,6 +111,9 @@ class PatchPcaCodec(TrainableMixin, Codec):
         ]
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        return decode_residual(self._prediction(streams, domain, eps, params), streams, eps).astype(dtype)
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         self._need_state(domain, params)
         for name in ("side", "symbols.mean", "symbols.coef", "residual"):
             if name not in streams:
@@ -127,5 +131,4 @@ class PatchPcaCodec(TrainableMixin, Codec):
         mhat = decode_means(streams["symbols.mean"], grid, eps)
         coefs = decode_ints(streams["symbols.coef"], n * k).reshape(n, k)
         step = _STEPS[si] * eps * P
-        pred = assemble_patches(_predict(mhat, coefs, k, step, basis), domain.shape, P)
-        return decode_residual(pred, streams, eps).astype(dtype)
+        return assemble_patches(_predict(mhat, coefs, k, step, basis), domain.shape, P)

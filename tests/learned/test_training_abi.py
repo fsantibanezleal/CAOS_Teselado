@@ -15,15 +15,18 @@ LEARNED = Path(__file__).resolve().parents[2] / "teselado" / "learned"
 # tessellation.py: re-pinned for the tree guard (encode-only; fit and the checkpoint loader do not call it).
 # base.py, train.py, setfield.py: re-pinned for the scaling hook and set-field's deviation scale; only set-field's
 # training changed, so training_abi gives it its own entry and TRAINING_ABI stays 1.
+# setfield.py, tessellation.py, tokenizer.py: re-pinned for the residual grid. Each gained `residual_grid = True` and a
+# `_prediction` method cut out of `_decode`, which is now that prediction plus the residual. `fit`, the losses, the
+# networks and the checkpoint loader call neither, so what is trained and how it loads are unchanged.
 PINNED = {
     "aepredictor.py": "f720ee98aa9279fd529943721ff1a50f343e18241d70357281a5fa06b4563b83",
     "base.py": "09eb143706a088abac5b76a00f5825e3c1bb688837dcc7f3d001399691349f23",
     "checkpoint.py": "e3da39ee6ec88f51a95f78f8170f545004be0657f153b9450d9901664679f5f1",
     "nets.py": "2ecc94fd66f6c63cb58f55fcd4e3297212d887b71d267f3a9dba2c20387bf21a",
     "project.py": "bc3947d901495138b0b939846afceff0cc4e654293a051d83380e6a4f50d6e39",
-    "setfield.py": "dae357ae2989cb267f4b2bb2581b5714854ee155b2cd73b5fa54dd2f2c5f48ad",
-    "tessellation.py": "aefe207fcf8a0518b7712ca0bc9eca0412fa700f9998b144aaf071e831b783d2",
-    "tokenizer.py": "66e4549329fc07833f613640b1afdf0b33eb72530266e068ade119ed842d66dd",
+    "setfield.py": "e85eba3c7224bd047533fcc92c6c3454ba97b445471839863aaf15e2ba3b96a3",
+    "tessellation.py": "6548fd847b4f4ddf6ff39c345655586b5ea886f6063cb7bd99991a7ac5528aea",
+    "tokenizer.py": "2178144eff8d582dad2b3aec6d2b0dea56ede1ff642df699c7d4457645246bd7",
     "train.py": "8b868a4ac795b66c41e7df0e555705d60265fdef275c8f69f93067d3e2b27f14",
 }
 

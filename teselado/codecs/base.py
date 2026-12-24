@@ -89,6 +89,9 @@ class Codec(ABC):
     # True when the reconstruction of every value the codec does not escape is exactly ``2 e * rint(x / (2 e))`` for
     # the bound ``e`` it was given: the certified recovery may then shift that grid per region (``offsets``).
     value_grid: ClassVar[bool] = False
+    # True when the reconstruction of every value the codec does not escape is exactly ``cast(p + 2 e q)``, with p a
+    # prediction the decoder rebuilds independently of the int64 codes q of its residual and e the bound it was given.
+    residual_grid: ClassVar[bool] = False
 
     def __init__(self, **params: Any) -> None:
         self._params = self._validate_params(dict(params))
@@ -174,6 +177,57 @@ class Codec(ABC):
             flat[idx] = vals
         want = domain.shape if domain.shape is not None else (domain.n_values,)
         return flat.reshape(want)
+
+    # residual grid ------------------------------------------------------------------------------------------------
+    def _need_grid(self) -> None:
+        if not self.residual_grid:
+            raise ValueError(
+                f"codec {self.id!r} has no residual grid: its reconstruction is not a prediction plus uniform codes"
+            )
+
+    def residual_parts(self, description: Description, domain: Domain) -> tuple[np.ndarray, np.ndarray]:
+        """``(p, q)`` of a description: the prediction (float64, flat) and the residual codes (int64, flat, in value
+        order). Every value that is not escaped decodes to ``cast(p + 2 eps q)``."""
+        self._need_grid()
+        h = description.header
+        if h["codec"]["id"] != self.id:
+            raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
+        if h["domain"]["sha256"] != domain.sha256():
+            raise DescriptionError("domain mismatch: the description was written on a different domain (hash differs)")
+        eps = float(h["bound"]["eps"])
+        streams = {k: v for k, v in description.streams if k != "escapes"}
+        try:
+            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            p = self._prediction(streams, domain, eps, params)
+            q = self._codes(streams, domain, eps)
+        except DescriptionError:
+            raise
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        return np.asarray(p, dtype=np.float64).reshape(-1), np.asarray(q, dtype=np.int64).reshape(-1)
+
+    def residual_stream(self, q, domain: Domain) -> StreamSpec:
+        """The ``residual`` stream of the codes ``q`` (flat, in value order)."""
+        self._need_grid()
+        codes = np.asarray(q, dtype=np.int64).reshape(-1)
+        return StreamSpec("residual", "residual", "ans-static", int(codes.size), encode_ints(codes))
+
+    def residual_layout(self, domain: Domain):
+        """None when the entropy coder sees the codes themselves, else ``(shape, permutation or None)``: it sees the
+        differences of the codes, permuted, along every axis of the shape."""
+        self._need_grid()
+        return None
+
+    def _prediction(
+        self, streams: dict[str, bytes], domain: Domain, eps: float, params: dict[str, Any]
+    ) -> np.ndarray:
+        """The prediction the decoder rebuilds before the residual (float64); a codec with a residual grid has it."""
+        raise NotImplementedError
+
+    def _codes(self, streams: dict[str, bytes], domain: Domain, eps: float) -> np.ndarray:
+        if "residual" not in streams:
+            raise ValueError("the residual stream is missing")
+        return decode_ints(streams["residual"], domain.n_values)
 
     def decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
         """The field decoded from the leading streams of ``prefixes[level]``; a codec without prefixes refuses."""

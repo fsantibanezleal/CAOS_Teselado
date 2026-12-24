@@ -138,6 +138,7 @@ class LegendreCodec(Codec):
 
     id = "legendre"
     bit_exact_decode = False
+    residual_grid = True
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -264,6 +265,10 @@ class LegendreCodec(Codec):
         return min(options, key=size)
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        out = decode_residual(self._prediction(streams, domain, eps, params), streams, eps).astype(dtype)
+        return out.reshape(tuple(domain.shape) if domain.shape is not None else (-1,))
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         for name in ("side", "symbols", "residual"):
             if name not in streams:
                 raise ValueError(f"the {name} stream is missing")
@@ -281,5 +286,4 @@ class LegendreCodec(Codec):
             c = allc[pos : pos + q.shape[1]]
             pos += q.shape[1]
             pred[p.idx] = q @ (c * (eps * np.sqrt(p.idx.size) / 4.0))
-        out = decode_residual(pred, streams, eps).astype(dtype)
-        return out.reshape(tuple(domain.shape) if domain.shape is not None else (-1,))
+        return pred

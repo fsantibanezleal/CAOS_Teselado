@@ -45,6 +45,7 @@ class _GridTokenizer(LearnedCodec):
 
     default_batch = 32
     quantizer = ""
+    residual_grid = True
 
     @classmethod
     def _extra_params(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -132,10 +133,13 @@ class _GridTokenizer(LearnedCodec):
         pred = self._predict(idx, domain, module, self.n_quantizers)
         return specs + code_residual(u, pred, eps)
 
-    def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         module = self._need_module(domain, params)
         idx = self._read_symbols(streams, domain, self.n_quantizers)
-        return decode_residual(self._predict(idx, domain, module, self.n_quantizers), streams, eps).astype(dtype)
+        return self._predict(idx, domain, module, self.n_quantizers)
+
+    def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        return decode_residual(self._prediction(streams, domain, eps, params), streams, eps).astype(dtype)
 
     # training -----------------------------------------------------------------------------------------------------
     def _prepare(self, fields, domain, lo, hi, val_domains=None):

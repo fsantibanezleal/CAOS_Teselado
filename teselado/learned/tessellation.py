@@ -204,6 +204,7 @@ class TessellationCodec(LearnedCodec):
     """
 
     id = "tessellation"
+    residual_grid = True
     KINDS = ("grid", "latlon", "mesh2d", "pointcloud")
     default_batch = 32
     multi_domain = True
@@ -614,6 +615,11 @@ class TessellationCodec(LearnedCodec):
         return lv
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        pred = self._prediction(streams, domain, eps, params)
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return decode_residual(pred.reshape(want), streams, eps).astype(dtype)
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         module = self._need_module(domain, params)
         lv = self._read(streams, domain, params, None)
         if "residual" not in streams:
@@ -623,8 +629,7 @@ class TessellationCodec(LearnedCodec):
         flat = np.empty(domain.n_values)
         for k in range(lv.n):
             flat[lv.idx[k]] = pred[lv.levels[k], lv.ptr[k] : lv.ptr[k + 1]]
-        want = domain.shape if domain.shape is not None else (domain.n_values,)
-        return decode_residual(flat.reshape(want), streams, eps).astype(dtype)
+        return flat
 
     def _prefix_entry(self, description: Description, domain: Domain, level: int):
         h = description.header

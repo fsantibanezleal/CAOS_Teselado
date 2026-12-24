@@ -2,7 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- The offset mechanism of `certified` and `tesela`: every region integral is held by the offset of the base codec's quantizer, with no projection, no transmitted targets, no tightened base and no refinement. Parameters `mechanism` (`"auto"`, `"offset"`, `"projection"`), `offset_count` and `offset_choice` (`"rate"`, `"smallest-error"`); the `offsets` stream (`ans-static` or packed `raw`); the core module `teselado.offsets`; `recovery_inputs` gains the key `mechanism` and, for the offsets, the prediction, codes, offsets and step.
+- The codec `offset-grid`: the base with offsets chosen for rate alone and no tolerance, the reference for the price of conservation.
+- `Codec.residual_grid`, `residual_parts`, `residual_stream` and `residual_layout` on `lorenzo`, `legendre`, `patch-pca`, `shape-gain-vq`, `vqvae`, `fsq`, `rfsq`, `set-field` and `tessellation`.
+
 ### Changed
+- Default descriptions of `certified` over a base with a residual grid now use the offset mechanism and differ in bytes from those of 0.01.003; give `mechanism="projection"` (or any of `beta`, `anchor`, `offsets`) for the projection, which writes what 0.01.003 wrote plus `"mechanism": "projection"` in the header. Descriptions of earlier releases decode unchanged, and what `fit` trains is unchanged.
 - Documentation: the figures of the README and of `docs/` are those of release 0.01.003, or name the release they belong to, and cite public sources (tests of the repository, pull requests, issues, releases and papers); the development history covers releases 0.01.000 to 0.01.003.
 
 ## [0.01.003] - 2026-12-24

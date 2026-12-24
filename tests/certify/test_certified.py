@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _encode(x, domain, eps, tau, **kw):
-    keys = ("base", "base_params", "beta", "anchor", "offsets", "regions", "block", "functionals", "target_prediction")
+    keys = ("base", "base_params", "beta", "anchor", "offsets", "regions", "block", "functionals", "target_prediction",
+            "mechanism")
     params = {k: kw.pop(k) for k in keys if k in kw}
     codec = get("certified", **params)
     return codec, codec.encode(x, domain, eps, tau=tau, **kw)
@@ -60,7 +61,7 @@ def test_bound_and_integrals_hold_under_decoder_perturbation(noise, eps_rel, rng
     eps = eps_rel * float(x.max() - x.min())
     lab, R, w, W = region_weights(dom, block=8)
     tau = 0.01 * eps * float(W.max())
-    codec, desc = _encode(x, dom, eps, tau, block=8)
+    codec, desc = _encode(x, dom, eps, tau, block=8, mechanism="projection")  # the box is the projection's
     desc = Description.from_bytes(desc.to_bytes())
     y = codec.decode(desc, dom)
     assert np.abs(y - x).max() <= eps
@@ -248,14 +249,15 @@ def test_given_regions_and_numbering_independence(rng):
     perm = rng.permutation(R)
     lab = perm[lab0]
     tau = 0.01 * eps * float(W.max())
-    codec = get("certified", regions="given")
+    # under the offsets the regions are visited in label order, so only the projection ignores the numbering
+    codec = get("certified", regions="given", mechanism="projection")
     desc = codec.encode(x, dom, eps, tau=tau, labels=lab)
     with pytest.raises(ValueError):
         codec.decode(desc, dom)  # the labels are not in the description
     y = codec.decode(Description.from_bytes(desc.to_bytes()), dom, labels=lab)
     assert desc.header["conservation"]["regions"] == "given"
     assert integral_errors(x, y, dom, lab, R).max() <= tau and np.abs(y - x).max() <= eps
-    ref_codec, ref = _encode(x, dom, eps, tau, block=8)
+    ref_codec, ref = _encode(x, dom, eps, tau, block=8, mechanism="projection")
     y0 = ref_codec.decode(ref, dom)
     assert np.allclose(y, y0, rtol=0, atol=1e-12 * eps)  # the regions are the same sets, only numbered differently
     with pytest.raises(ValueError):
@@ -285,19 +287,20 @@ def test_edge_region_layouts(rng):
     assert np.abs(y - c).max() <= 0.01
 
 
-def _rate_ratio(beta="auto"):
+def _rate_ratio(beta="auto", mechanism="projection"):
     x = power_law_field(256, 3.0)
     dom = Domain.grid(x.shape)
     eps = 1e-3 * float(x.max() - x.min())
     tau = 0.01 * eps * 256
-    cert = get("certified", beta=beta, block=16).encode(x, dom, eps, tau=tau)
+    cert = get("certified", beta=beta, block=16, mechanism=mechanism).encode(x, dom, eps, tau=tau)
     plain = get("lorenzo").encode(x, dom, eps)
     return cert.payload_bits / plain.payload_bits, cert, plain.payload_bits
 
 
-def test_rate_overhead_is_small():
-    ratio, cert, plain_bits = _rate_ratio()
-    print(f"rate ratio certified(auto)/lorenzo = {ratio:.4f} ({cert.payload_bits} / {plain_bits} bits)")
+@pytest.mark.parametrize("mechanism", ["auto", "projection"])
+def test_rate_overhead_is_small(mechanism):
+    ratio, cert, plain_bits = _rate_ratio(mechanism=mechanism)
+    print(f"rate ratio certified({mechanism})/lorenzo = {ratio:.4f} ({cert.payload_bits} / {plain_bits} bits)")
     assert ratio < 1.05
 
 
@@ -357,7 +360,7 @@ def test_beta_auto_chooses_the_fewest_bits_and_decodes(rng):
     lab, R, w, W = region_weights(dom, block=8)
     tau = 0.01 * eps * float(W.max())
     bits = {b: get("certified", beta=b, block=8).encode(x, dom, eps, tau=tau).payload_bits for b in certify.AUTO_BETAS}
-    codec, desc = _encode(x, dom, eps, tau, block=8)
+    codec, desc = _encode(x, dom, eps, tau, block=8, mechanism="projection")
     assert codec.params["beta"] == "auto"
     assert desc.payload_bits == min(bits.values())
     assert bits[desc.header["codec"]["params"]["beta"]] == min(bits.values())
@@ -397,7 +400,7 @@ def test_recovery_inputs_reproduce_the_decode(rng):
     dom = Domain.grid(x.shape)
     eps = 1e-3 * float(x.max() - x.min())
     lab, R, w, W = region_weights(dom, block=8)
-    codec, desc = _encode(x, dom, eps, 0.01 * eps * float(W.max()), block=8)
+    codec, desc = _encode(x, dom, eps, 0.01 * eps * float(W.max()), block=8, mechanism="projection")
     desc = Description.from_bytes(desc.to_bytes())
     y = codec.decode(desc, dom)
     inp = recovery_inputs(desc, dom)
@@ -451,7 +454,7 @@ def test_adversarial_verification_catches_a_planted_bug(monkeypatch, rng):
 
     monkeypatch.setattr(certify, "project", no_clip_wrong_root)
     with pytest.raises(RuntimeError, match="region|value"):
-        get("certified", block=8).encode(x, dom, eps, tau=0.01 * eps * 64)
+        get("certified", block=8, mechanism="projection").encode(x, dom, eps, tau=0.01 * eps * 64)
 
 
 def test_invalid_parameters_and_corruption(rng):

@@ -165,6 +165,7 @@ class SetFieldCodec(LearnedCodec):
     """
 
     id = "set-field"
+    residual_grid = True
     KINDS = ("grid", "latlon", "mesh2d", "pointcloud")
     default_batch = 128
     multi_domain = True
@@ -244,6 +245,11 @@ class SetFieldCodec(LearnedCodec):
         ]
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        pred = self._prediction(streams, domain, eps, params)
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return decode_residual(pred.reshape(want), streams, eps).astype(dtype)
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         module = self._need_module(domain, params)
         for name in ("symbols", "side", "residual"):
             if name not in streams:
@@ -253,9 +259,7 @@ class SetFieldCodec(LearnedCodec):
         if idx.size and (int(idx.min()) < 0 or int(idx.max()) >= module.fsq.codebook_size):
             raise ValueError("the symbols stream holds a symbol outside the codebook")
         mhat = self._read_means(tess, streams["side"], eps)
-        pred = self._predict(tess, idx, mhat, module, domain)
-        want = domain.shape if domain.shape is not None else (domain.n_values,)
-        return decode_residual(pred.reshape(want), streams, eps).astype(dtype)
+        return self._predict(tess, idx, mhat, module, domain)
 
     # training -----------------------------------------------------------------------------------------------------
     def _scale_range(self, fields, domain, lo, hi):
