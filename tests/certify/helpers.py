@@ -44,3 +44,12 @@ def mesh_domain(n: int = 17, seed: int = 3) -> Domain:
     a, b, c, d = idx[:-1, :-1].ravel(), idx[1:, :-1].ravel(), idx[:-1, 1:].ravel(), idx[1:, 1:].ravel()
     tris = np.concatenate([np.stack([a, b, c], axis=1), np.stack([b, d, c], axis=1)])
     return Domain.mesh2d(pts, tris)
+
+
+def assert_both(x, y, domain: Domain, eps: float, tau: float, *, block: int = 8, labels=None) -> None:
+    """The two guarantees of a conserving codec: every value within eps and every region integral within tau."""
+    kind = "given" if labels is not None else "blocks"
+    lab, n_regions = regions_for(domain, kind, block, labels)
+    assert np.asarray(y).dtype == np.asarray(x).dtype
+    assert np.abs(np.asarray(y, dtype=np.float64) - np.asarray(x, dtype=np.float64)).max() <= eps
+    assert integral_errors(x, y, domain, lab, n_regions).max() <= tau

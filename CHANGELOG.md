@@ -5,6 +5,8 @@
 ### Added
 - The offset mechanism of `certified` and `tesela`: every region integral is held by the offset of the base codec's quantizer, with no projection, no transmitted targets, no tightened base and no refinement. Parameters `mechanism` (`"auto"`, `"offset"`, `"projection"`), `offset_count` and `offset_choice` (`"rate"`, `"smallest-error"`); the `offsets` stream (`ans-static` or packed `raw`); the core module `teselado.offsets`; `recovery_inputs` gains the key `mechanism` and, for the offsets, the prediction, codes, offsets and step.
 - The codec `offset-grid`: the base with offsets chosen for rate alone and no tolerance, the reference for the price of conservation.
+- The codec `running-budget`: each value's bound taken from the remaining error budget of its region (Jiao et al., doi:10.14778/3574245.3574255, Section 5.2), with the accumulated error taken by its absolute value. Parameters `level_base` and `early_share`; streams `levels` and `residual`.
+- The codec `restore`: a base codec at a finer bound, then source values stored exactly in every region out of tolerance (QPET, doi:10.14778/3742728.3742739, Section 5.4). Parameters `base`, `base_params` and `tighten`; stream `restored`.
 - `Codec.residual_grid`, `residual_parts`, `residual_stream` and `residual_layout` on `lorenzo`, `legendre`, `patch-pca`, `shape-gain-vq`, `vqvae`, `fsq`, `rfsq`, `set-field` and `tessellation`.
 
 ### Changed
