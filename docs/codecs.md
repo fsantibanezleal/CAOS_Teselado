@@ -54,9 +54,10 @@ sum along each axis. Reference 1 of [references.md](references.md).
 * `residual_grid = True` (also `legendre`, `patch-pca`, `shape-gain-vq`, `vqvae`, `fsq`, `rfsq`, `set-field` and
   `tessellation`): every value it does not escape decodes to `cast(p + 2 eps q)`, `p` a prediction rebuilt without the
   codes `q`. `residual_parts(description, domain)` returns `(p, q)`, `residual_stream(q, domain)` the `residual` stream
-  of given codes and `residual_layout(domain)` what the entropy coder sees (`None`: the codes; here the differences
-  along every axis). The external codecs and the wrappers have no residual grid and raise `ValueError`.
-* Streams: `residual` (role residual, coder ans-static), `escapes`.
+  of given codes and `residual_layout(domain)` what the entropy coder sees (`None`: the codes; for `lorenzo`, and for
+  any codec with `residual_coding="adaptive"`, the scan layout over which differences are taken). The external codecs and the wrappers have no residual grid and raise `ValueError`.
+* `residual_coding`: `"plain"` (default) or `"adaptive"` ([Coding the residual](#coding-the-residual)).
+* Streams: `residual` (role residual, coder ans-static or ans-classes), `escapes`.
 * Guarantee: $|x - \hat x| \le \varepsilon$, verified by the base class; with $\varepsilon$ below one ulp of the source dtype the
   values that cannot be represented go to the escapes.
 
@@ -82,6 +83,46 @@ a 1D array along `point_order(domain)`.
 Parameters: none. Streams: `external` (role external, coder external), `escapes`. Extra: `codecs` (`pysz`, `zfpy`,
 `hdf5plugin`, `h5py`). The libraries are imported when the codec is constructed; a missing one raises `ImportError` naming
 `pip install teselado[codecs]`.
+
+## Coding the residual
+
+`lorenzo`, `legendre`, `patch-pca`, `shape-gain-vq`, `set-field`, `vqvae`, `fsq`, `rfsq` and `tessellation` (hence
+`tesela`, through its base) take the parameter `residual_coding`. It is a choice of the encoder: the payload says which
+form it has, so a decoder built with either value reads either, and the state of a trained codec does not depend on it.
+The header records it only when it is not `"plain"`. `ae-predictor` writes its residual block by block and has no such
+parameter.
+
+* `"plain"` (the default everywhere but `tessellation`): one `ans-static` table over the codec's natural symbols, the
+  first differences of the codes for `lorenzo` and the codes themselves for the others. These are the bytes of earlier
+  releases.
+* `"adaptive"` (the default of `tessellation`): the shortest of the plain form; one table over the other symbols (the
+  differences of a patch codec's codes, or the codes of `lorenzo`); classes over the codes; classes over the differences.
+  It is never longer than the plain form.
+
+**Method.** Neighbouring codes of a patch codec's residual often stay correlated, which first differences along every axis
+remove, and the spread of the symbols often changes across a field, which one table cannot follow. With classes, each
+class has its own static table and a tree over the array names the class of every region
+([byte layout](container.md#the-classed-residual-ans-classes)). The search clips the symbols to -40..40 and counts them
+in the finest cells, then up the levels. For 2, 4 and 8 classes, and for the second and the fourth level as the start, the
+nodes of that level are classed by the quantiles of their mean magnitude; then up to eight rounds estimate each class's
+table from its symbols, price every node under every class, prune the tree bottom-up (a leaf costs the bits of its symbols
+under its cheapest class plus the bits of naming that class, and every node above the finest level one bit for its flag),
+re-estimate the class frequencies, and stop when no cell changes its class. The candidate with the fewest real bytes is
+written. The costs are fixed-point integers, so the encoder is deterministic.
+
+The ideas are known and credited: choosing a predictor or table class per quadtree leaf on coded bits, with alternating
+re-fitting, is in Matsuda's minimum rate predictors for lossless images
+(https://www.rs.tus.ac.jp/matsuda-lab/matsuda/mrp/index.html); pruning a tree and clustering under a rate cost are due to
+Chou, Lookabaugh and Gray (doi:10.1109/18.32124, doi:10.1109/29.17498); CliZ switches entropy trees over a map for climate
+fields (doi:10.1109/IPDPS57955.2024.00044); differences of a learned model's residual are in Zhu, Ranka and Rangarajan
+(arXiv:2606.05389).
+
+Under `"adaptive"` the tessellation optimizes every tree it tries twice, its node costs priced on the codes and on their
+differences, and keeps the description with the fewest payload bits (a tie keeps the pruned tree priced on codes, then the
+pruned one priced on differences, then the smaller patch). The network runs once per tree. The description is therefore
+never larger than the plain one of the same field, at the cost of more encoding time. The `estimate_by_stream` of a record
+remains an estimate under one table per stream. The offsets of `certified` are priced on the differences when the base is
+adaptive.
 
 ## Patch codecs
 
@@ -173,7 +214,7 @@ bound at an untrained rate. `bit_exact_decode = False`.
 | `rfsq` | Residual FSQ, 4 stages, trained with random stage dropping so every prefix decodes; reference 15 | as `fsq` plus `num_quantizers` 4 | `symbols.q0` to `symbols.q3`, `residual`, `escapes`; `prefixes` in the header |
 | `ae-predictor` | Blocks of 32 x 32, a small autoencoder to 16 latent values quantized with `latent_step`; per block the cheaper of the block-local Lorenzo predictor and the autoencoder prediction; reference 16 | `block` 32, `width` 32, `latent_dim` 16, `latent_step` 0.05 | `select`, `symbols`, `residual`, `escapes` |
 | `set-field` | Fixed tessellation (`patch` x `patch` blocks, or k-d leaves of at most `leaf` points); set encoder, FSQ to one symbol per patch, FiLM sine decoder, patch means coded apart | `patch` 16 (studied 8, 16, 32), `leaf` 256 (studied 64, 256, 1024), `width` 128, `siren_width` 64 | `symbols`, `side`, `residual`, `escapes` |
-| `tessellation` | Adaptive tiling and per-patch levels by optimal pruning, residual set-field network, certified prefixes ([tessellation_theory.md](tessellation_theory.md)) | `width` 128, `siren_width` 64, `n_quantizers` 4, `fsq_levels` [8, 8, 8, 5, 5, 5], `p_max` 64, `p_min` 8, `l_max` 1024, `l_min` 64, `adapt_tree` true, `tree_guard` true (with `adapt_tree`, also code every fixed tree of the patch range and keep the description with the fewest payload bits), `adapt_levels` true, `fixed_patch`, `fixed_levels` (none), `iterations` 2 | `tree`, `levels`, `means`, `gains`, `bounds`, `symbols.q0`..., `residual`, `escapes`; prefixes in the header |
+| `tessellation` | Adaptive tiling and per-patch levels by optimal pruning, residual set-field network, certified prefixes ([tessellation_theory.md](tessellation_theory.md)) | `width` 128, `siren_width` 64, `n_quantizers` 4, `fsq_levels` [8, 8, 8, 5, 5, 5], `p_max` 64, `p_min` 8, `l_max` 1024, `l_min` 64, `adapt_tree` true, `tree_guard` true (with `adapt_tree`, also code every fixed tree of the patch range and keep the description with the fewest payload bits), `adapt_levels` true, `fixed_patch`, `fixed_levels` (none), `iterations` 2, `residual_coding` `"adaptive"` | `tree`, `levels`, `means`, `gains`, `bounds`, `symbols.q0`..., `residual`, `escapes`; prefixes in the header |
 
 Notes on the learned codecs:
 

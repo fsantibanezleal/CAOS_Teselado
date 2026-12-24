@@ -2,7 +2,7 @@
 
 A description is one byte string: a header that states what the codec, the domain and the bound are, and the streams that
 carry everything that varies per field. The header is validated against a JSON schema shipped with the package
-(`teselado/schemas/description.schema.json`, contract description 1.1.0) and against container rules the schema cannot
+(`teselado/schemas/description.schema.json`, contract description 1.2.0) and against container rules the schema cannot
 state. The code is `teselado/description.py`.
 
 ## Byte layout
@@ -41,7 +41,7 @@ exactly one serialization and its bytes are a function of its content.
 | `payload_bits` | Eight times the sum of the stream bytes: the rate of the field, header excluded |
 
 Each stream entry has `name` (`^[a-z0-9][a-z0-9_.-]*$`), `role` (`tree`, `symbols`, `residual`, `escapes`, `side`,
-`lossless`, `external`, `prefix`), `coder` (`ans-static`, `raw`, `zstd`, `external`), `offset`, `bytes`, `count` (the
+`lossless`, `external`, `prefix`), `coder` (`ans-static`, `ans-classes`, `raw`, `zstd`, `external`), `offset`, `bytes`, `count` (the
 number of symbols or values) and, since contract 1.1.0, `crc32` (the CRC-32 of the stream's bytes). Each prefix entry has
 `level`, `streams` (how many leading streams it needs), `bits` (their payload bits) and `bound` (the certified pointwise
 bound of the field decoded from the prefix alone).
@@ -88,6 +88,10 @@ and nonzero padding bits.
   refuses a table that is not strictly increasing, counts that do not sum to the expected count, a word count that is not a
   multiple of four, and words left over after decoding. Measured: the payload is within 1 percent plus 64 bytes of the
   empirical entropy (asserted by `tests/core/test_entropy.py`).
+* **`ans-classes`** (since contract 1.2.0): a `residual` stream coded by its differences or by entropy classes on a
+  pruned tree, byte by byte below. The bytes of an `ans-static` payload of at least one symbol never start with `0x00`
+  (their first varint is the number of distinct symbols), so a payload that starts with `0x00` and holds at least one
+  value is this form: a decoder reads which form it has from the payload and needs no codec parameter.
 * **`raw`**: little-endian fixed-width values (the `escapes` stream and the `tree` flag bits), or the packed indices of
   the `offsets` stream above.
 * **`zstd`**: a zstandard frame (the `lossless` stream of the `zstd` codec).
@@ -96,6 +100,39 @@ and nonzero padding bits.
 The `escapes` stream (`EscapeCoder`) is a varint count $n$, a varint length of the index block, an `ans-static` index block
 (the first index and the gaps), then $n$ source values as raw little-endian numbers of the source dtype. No escapes: zero
 bytes. Its coder is `raw` because the schema's coder enumeration has no mixed value.
+
+## The classed residual (`ans-classes`)
+
+The *scan layout* of a domain is known to both sides: the grid shape of a grid or latitude-longitude grid, and for a mesh
+or point cloud one axis holding the values in `point_order(domain)`. The *symbols* are the codes of the residual laid out
+that way, or their first differences along every axis (zero outside, int64 with wrap-around, undone by cumulative sums).
+
+```
+byte 0        0x00
+byte 1        format: bit 0 set when the symbols are differences; the other bits zero
+varint        C, the number of classes (1 to 64)
+C = 1:        one ans-static payload of all the symbols in scan order, to the end of the stream
+C > 1:        varint length, then the split flags block
+              varint length, then an ans-static payload of the class of every leaf
+              C times: varint length, then the ans-static payload of the class's symbols
+```
+
+The tree is binary in one dimension, quad in two and oct in three. Its finest nodes are cells of side 16 (1-D) or 4 (2-D
+and 3-D) and the levels double up to 1024 (1-D), 64 (2-D) and 32 (3-D); a node at the end of an axis may be partial. The
+array is covered by the nodes of the coarsest level, and a node that is split is replaced by the nodes of the next finer
+level inside it.
+
+* **Split flags**: one flag per existing node of every level above the finest, coarsest level first, C order inside a
+  level (a node exists when its parent is split). The first byte of the block says how they are written: `0`, packed bits,
+  most significant first, padded with zero bits to a byte; or `1`, an `ans-static` payload of the flags.
+* **Leaf classes**: one class per leaf, in the same order of levels and in C order inside a level. The classes are
+  numbered by first appearance in that order and every class has a leaf.
+* **Class payloads**: the symbols of all the values under the leaves of the class, in scan order (C order of the array).
+
+A decoder refuses an unknown format bit, a number of classes outside 1 to 64, flags that end before the tree does or
+continue after it, a class outside 0 to C-1, a class without a leaf, symbol counts that do not equal the number of values
+they cover (read from each table before anything is allocated), a truncated block and bytes after the last block.
+`teselado.residual_coding.class_map(data, layout)` reads the leaves and their classes without decoding the symbols.
 
 ## Checks on read
 
