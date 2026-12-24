@@ -172,7 +172,9 @@ Notes drawn from the unit report (engine-learned-2026-12-18) and the code:
 * The convolutional codecs pad a field to a multiple of `downsample` (reflection on grids; circular in longitude and
   replicated in latitude on latlon grids). 1D and 3D grids and meshes raise `NotApplicableError`.
 * `ae-predictor` Lorenzo is block-local (zero ghost cells), so blocks are independent.
-* In `set-field` the network input and output are deviations from the quantized patch mean scaled by $2/(\text{hi} - \text{lo})$;
+* In `set-field` the network input and output are deviations from the quantized patch mean divided by $s$, their root mean
+  square over the training fields ([training.md](training.md), "The scale of each codec family"; the state stores
+  $(\text{lo}, \text{hi}) = (-s, s)$, and a state written by an earlier release stores the value range and decodes unchanged);
   a layer norm sits before the FSQ head (without it the symbols collapsed to one value in training).
 * Peak CUDA memory of the default configurations in the unit's memory test: `vqvae` 0.723 GiB, `fsq` 0.722 GiB, `rfsq` 0.722 GiB,
   `ae-predictor` 0.080 GiB, `set-field` 0.175 GiB, `tessellation` 419.8 MiB (engine-learned-2026-12-18 D3 and

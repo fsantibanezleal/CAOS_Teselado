@@ -13,16 +13,18 @@ LEARNED = Path(__file__).resolve().parents[2] / "teselado" / "learned"
 # sha256 of every module under teselado/learned/ (except __init__.py), source normalized to LF with the trailing
 # whitespace of every line stripped. Pinned on the code of v0.01.001 (the release that set TRAINING_ABI = 1).
 # tessellation.py: re-pinned for the tree guard (encode-only; fit and the checkpoint loader do not call it).
+# base.py, train.py, setfield.py: re-pinned for the scaling hook and set-field's deviation scale; only set-field's
+# training changed, so training_abi gives it its own entry and TRAINING_ABI stays 1.
 PINNED = {
     "aepredictor.py": "f720ee98aa9279fd529943721ff1a50f343e18241d70357281a5fa06b4563b83",
-    "base.py": "f77cf1821ee87aafdc831f4ecf0baaf86eb7fd2df4b00b5cf88a700baea8ac44",
+    "base.py": "09eb143706a088abac5b76a00f5825e3c1bb688837dcc7f3d001399691349f23",
     "checkpoint.py": "e3da39ee6ec88f51a95f78f8170f545004be0657f153b9450d9901664679f5f1",
     "nets.py": "2ecc94fd66f6c63cb58f55fcd4e3297212d887b71d267f3a9dba2c20387bf21a",
     "project.py": "bc3947d901495138b0b939846afceff0cc4e654293a051d83380e6a4f50d6e39",
-    "setfield.py": "abb999c6ce9370ceefda2bed968f7461f8cd57e4cecb6dfc82ed91f282dc3478",
+    "setfield.py": "dae357ae2989cb267f4b2bb2581b5714854ee155b2cd73b5fa54dd2f2c5f48ad",
     "tessellation.py": "72687524c537a7738565d5cd0fb851db10d4ebc3d3e8710d9376c9695afec34a",
     "tokenizer.py": "66e4549329fc07833f613640b1afdf0b33eb72530266e068ade119ed842d66dd",
-    "train.py": "2cf51a3f4bffc112e0b499300b6ccf57a3a56cc5e76e5f87430fa06a47420a1f",
+    "train.py": "8b868a4ac795b66c41e7df0e555705d60265fdef275c8f69f93067d3e2b27f14",
 }
 
 
@@ -71,7 +73,8 @@ def test_learned_code_matches_the_pin():
     """The learned modules are the code that `fit` trains with and a checkpoint loads into."""
     now = _digests()
     assert now == PINNED, (
-        "The code under teselado/learned/ changed. If what `fit` trains or how a checkpoint loads changed, bump "
-        "TRAINING_ABI in teselado/training_abi.py and set TRAINING_ABI_SINCE to the next release; otherwise only "
+        "The code under teselado/learned/ changed. If what `fit` trains or how a checkpoint loads changed for one "
+        "codec, add or bump that codec's entry in the per-codec table of teselado/training_abi.py (read by of()); if "
+        "for every learned codec, bump TRAINING_ABI and set TRAINING_ABI_SINCE to the next release; otherwise only "
         f"update the pin in this test. Current digests: {now}"
     )
