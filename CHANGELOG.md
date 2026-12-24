@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Documentation: the figures of the README and of `docs/` are those of release 0.01.003, or name the release they belong to, and cite public sources (tests of the repository, pull requests, issues, releases and papers); the development history covers releases 0.01.000 to 0.01.003.
+
 ## [0.01.003] - 2026-12-24
 
 Published to PyPI as `teselado` 0.1.3.

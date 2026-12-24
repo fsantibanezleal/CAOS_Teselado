@@ -24,13 +24,13 @@ Two direct remedies exist in the literature (references 7 to 10 of [references.m
   squares correction $x = x^0 - W^{-1}G^T(G W^{-1} G^T)^{-1}(G x^0 - b)$, which for one functional per region is a uniform
   shift of $r_k / W_k$ over the region. It restores the integrals and does not bound the shift of any single value, so the
   pointwise bound is lost. The package implements it as `lsq-projection`; in the test
-  `test_lsq_projection_keeps_integrals_and_loses_the_pointwise_bound` the maximum error on the constructed field is 1.73
-  times eps while the integrals stay within tau (engine-certify-2026-12-18, D2).
+  `test_lsq_projection_keeps_integrals_and_loses_the_pointwise_bound` (in `tests/certify/test_baselines.py`) the maximum
+  error on the constructed field is 1.73 times eps (the test asserts more than 1.5) while the integrals stay within tau.
 * Tighten the pointwise bound until the integrals follow: every value within $\varepsilon'$ gives a region integral within
   $\varepsilon' W_k$, so $\varepsilon' = \min(\varepsilon, (\tau - \delta W_{\max}) / W_{\max})$. The package implements it
   as `tightened-bound`. The price is the rate of the finer bound. On the 64 x 64 smooth test field of the certified
-  tests (eps 1e-3 of the range, tau = 0.01 eps W, block 8) it needs 67496 bits against 19720 bits for `certified`
-  (engine-certify-2026-12-18, Second round, D4).
+  tests (eps 1e-3 of the range, tau = 0.01 eps W, block 8) it needs 67496 payload bits against 18448 for `certified`
+  (release 0.01.003, `test_tightened_bound_keeps_both_and_costs_more_than_certified` in the same file, which prints both).
 
 The certified recovery keeps the pointwise bound as a hard constraint of the projection (a box) and moves only as much
 as the integral requires.
@@ -132,7 +132,8 @@ tolerance of every functional of every region (`_verify`); a violation raises `R
 
 On a field with a near-constant background, the base codec's errors are frozen at a bias (Lorenzo predicts the first value
 as 0, so a constant background decodes with an error near the bound on all its values), and every region integral is then
-off by a multiple of the tolerance (finding F20, 2026-12-18). The `anchor` parameter fixes this:
+off by a multiple of the tolerance (measured in [pull request 6](https://github.com/fsantibanezleal/CAOS_Teselado/pull/6):
+about 49 tolerances per 16 x 16 block on a turbulent radiative layer field). The `anchor` parameter fixes this:
 
 $$a_k = \operatorname{rint}\!\left(\frac{\bar u_k}{2b}\right), \qquad A_i = 2b\,a_k \ (i \in P_k), \qquad \bar u_k = \frac{1}{W_k}\sum_{i\in P_k} w_i u_i \tag{6}$$
 
@@ -143,10 +144,12 @@ subtract, so the base's bound is the bound of $v^0$. `anchor="auto"` (default) e
 every box share and keeps the smaller description, a tie keeping `none`. The decoder reads a description without `anchor`
 as `none` and refuses a header that says `auto`.
 
-Measured effect (engine-anchor-2026-12-18 and finding F20, six first held-out fields of the turbulent radiative layer case,
-rate as a multiple of plain Lorenzo's rate at eps = 1e-2, 1e-3, 1e-4 of the range): 2.438, 1.477 and 1.338 without the
-anchor, 1.419, 1.189 and 1.080 with it; largest error 0.9997 eps, largest integral error 0.9884 tau. The information floor
-at the loosest bound is stated in F20: the integrals at tau = 0.01 eps W cost about 11 bits per region when coded in full.
+Measured effect with release 0.01.000, before region grid offsets
+([pull request 6](https://github.com/fsantibanezleal/CAOS_Teselado/pull/6); six held-out fields of the turbulent radiative
+layer case, median rate as a multiple of plain Lorenzo's rate at eps = 1e-2, 1e-3, 1e-4 of the range): 2.438, 1.477 and
+1.338 without the anchor, 1.419, 1.189 and 1.080 with it; largest error 0.9997 eps, largest integral error 0.9884 tau. There
+is an information floor at the loosest bound: the integrals at tau = 0.01 eps W cost about 11 bits per region when coded in
+full, 8.7 percent of Lorenzo's rate at eps = 1e-2 on those fields (measured by the authors with release 0.01.000).
 
 ## 5.1 Region grid offsets
 
@@ -180,17 +183,25 @@ are left to the box and the refinement.
 Choice of $K$. `offsets="auto"` tries $K = 1$ and $K = 16$ inside every box share and anchor trial, $K = 1$ first, and keeps
 the fewest payload bits, a tie keeping the description of the release before offsets existed. The box shares of
 `beta="auto"` are 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16: without offsets the choice sat at the top of the old grid (0.08)
-on 35, 33 and 26 of 36 fields, so the grid was widened. A base without a value grid (`tessellation`, `sz3`) has no uniform
+on 35, 33 and 26 of 36 held-out turbulent radiative layer fields at eps = 1e-2, 1e-3 and 1e-4 of the range (measured by the
+authors with release 0.01.001), so the grid was widened. A base without a value grid (`tessellation`, `sz3`) has no uniform
 grid to shift: `"auto"` means $K = 1$ there and an explicit $K > 1$ raises `ValueError`.
 
-Measured effect, turbulent radiative layer case (36 held-out fields of 128 x 384, regions of 16 x 16, $\tau = 0.01\,\varepsilon$ per
-unit weight, Lorenzo base). The probe `offset.py` of the product's BL-022 record (2026-12-22) found, at $\beta = 0.08$, 90, 71 and 59
-percent of regions with a base mean error above the box at eps = 1e-2, 1e-3 and 1e-4 of the range, and 0 percent with 16
-offsets. The rate as a multiple of plain Lorenzo's, before offsets (anchor and beta auto): 1.46, 1.21, 1.10; the probe's end to end run with
-the offsets chosen outside the codec: 1.103, 1.045, 1.033 at $\beta = 0.08$. The codec itself (production path of the
-engine-grid-offsets unit, every third of the 36 stored test fields, 12 fields): 1.073, 1.044 and 1.027 with all parameters
-`"auto"`, against 1.361, 1.109 and 1.085 with `offsets=1` and the wider beta grid; largest error 0.9984, 0.9955 and 0.9963 of $\varepsilon$,
-largest integral error 0.9889, 0.8962 and 0.8698 of $\tau$; median encode 0.7 s a field (0.35 s without offsets).
+Measured effect, turbulent radiative layer case (held-out fields of 128 x 384, regions of 16 x 16, $\tau = 0.01\,\varepsilon$
+per unit weight, Lorenzo base).
+
+* The cause, at $\beta = 0.08$: 90, 71 and 59 percent of the regions had a base mean error above the box at eps = 1e-2, 1e-3
+  and 1e-4 of the range, where independent rounding errors would give 2 percent
+  ([issue 22](https://github.com/fsantibanezleal/CAOS_Teselado/issues/22), 12 held-out fields, release 0.01.001). With 16
+  offsets the share was 0 percent (measured by the authors with release 0.01.001 on the same fields).
+* Before offsets (release 0.01.001, anchor and beta `auto`), the rate as a multiple of plain Lorenzo's was 1.480, 1.184 and
+  1.094 on 12 held-out fields ([pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23)). A first run
+  with the offsets chosen outside the codec, at $\beta = 0.08$, gave 1.103, 1.045 and 1.033 (measured by the authors with
+  release 0.01.001, 12 held-out fields).
+* With offsets (release 0.01.002, all parameters `"auto"`, 12 held-out fields,
+  [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23)): 1.073, 1.044 and 1.027, against 1.361, 1.109
+  and 1.085 with `offsets=1` and the wider beta grid; largest error 0.9984 eps and largest integral error 0.9889 tau; median
+  encode 0.66 s a field (0.36 s without offsets).
 
 ## 6. The guarantee and its proof
 
@@ -219,7 +230,7 @@ guards $s_{\rm int}$ are in the definition of $\tau'$ to absorb the float arithm
 
 Where a decoder differs from the encoder by more than $\delta$ in $v^0$ (a learned base on another device), statement (a)
 needs $\delta$ replaced by the measured difference; the documented position is that a learned base decodes on the CPU,
-and the guarantee across platforms is the guarantee of the projection given $v^0$ (finding F18, 2026-12-18; see
+and the guarantee across platforms is the guarantee of the projection given $v^0$ (see
 [architecture.md](architecture.md), decoder platforms).
 
 **Tolerance for the moments** (K = 3): statement (b) holds per functional with $\tau' L_k$ in place of $\tau'$ for the two
@@ -237,26 +248,33 @@ moments.
 | `block` | 16 | Cells per axis of a region block, or `block * block` points per k-d leaf |
 | `functionals` | 1 | 1 (the integral) or 3 (the integral and two moments) |
 | `target_prediction` | `base` if the base class is `bit_exact_decode`, else `neighbors` | How the target codes are predicted |
-| `delta` | `min(1e-6 * range, 1e-3 * eps)` | The decoder tolerance. The default was `min(1e-6 range, 0.01 eps)` in the first design; at eps = 1e-4 of the range and tau = 0.01 eps W it left no integral tolerance (finding F17) |
+| `delta` | `min(1e-6 * range, 1e-3 * eps)` | The decoder tolerance. The default was `min(1e-6 range, 0.01 eps)` in the first design; at eps = 1e-4 of the range and tau = 0.01 eps W it left no integral tolerance ($\tau' = \tau - \delta W = 0$) |
 
 `encode(values, domain, eps, *, tau, delta=None, eps_rel=None, value_range=None, labels=None)` needs `tau`; `decode` needs
 `labels` for `given` regions.
 
 ## 8. Measured cost
 
+Rows without a release are those of release 0.01.003.
+
 | Quantity | Value | Source |
 |---|---|---|
-| Rate of `certified` over plain Lorenzo, 256 x 256 power-law field (slope -3), block 16, eps 1e-3 of the range, tau 0.01 eps W | 1.0468 (205400 / 196216 bits) with beta auto (chose 0.05); 1.0686, 1.0529, 1.0468, 1.0471 for fixed beta 0.02, 0.035, 0.05, 0.08 | engine-certify-2026-12-18, Second round, 2026-12-18; finding F16 |
-| The same ratio with region-level refinement (first design) | 1.1484 (225328 / 196216 bits) | engine-certify-2026-12-18, D3 |
-| Values refined at beta 0.05 | 198 values in 40 regions | engine-certify-2026-12-18, Second round |
-| On the turbulent radiative layer case, 36 held-out fields (before the anchor) | 2.59, 1.37, 1.20 times Lorenzo at eps 1e-2, 1e-3, 1e-4 | finding F20 (data of CAOS_Tesela commit c9c52f9), 2026-12-18 |
-| Largest error over eps and largest integral error over tau, production path | 0.993 and 0.888 (before the anchor); 0.9997 and 0.9884 (anchor on six fields) | engine-certify and engine-anchor reports |
+| Rate of `certified` over plain Lorenzo, 256 x 256 power-law field (slope -3), block 16, eps 1e-3 of the range, tau 0.01 eps W | 1.0189 (199928 / 196216 bits) with beta auto (chose 0.02); 1.0189, 1.0253, 1.0319, 1.0471, 1.0634, 1.0836 for fixed beta 0.02, 0.035, 0.05, 0.08, 0.12, 0.16 | `tests/certify/test_certified.py`, `test_rate_overhead_is_recorded_and_bounded` |
+| Values refined with `beta="auto"` on that field | 1 value in 1 region (none at beta 0.035, 0.05, 0.12 and 0.16; 15 values in 6 regions at 0.08) | the same test |
+| The same ratio with release 0.01.000 (no offsets, four box shares) | 1.0468 (205400 / 196216 bits) with beta auto (chose 0.05); 198 values refined in 40 regions | [pull request 2](https://github.com/fsantibanezleal/CAOS_Teselado/pull/2); the refined values were measured by the authors with release 0.01.000 |
+| The same ratio with region-level refinement (first design) | 1.1484 (225328 / 196216 bits) | measured by the authors with the development code of release 0.01.000 |
+| Turbulent radiative layer case, 36 held-out fields, release 0.01.000, before the anchor | 2.59, 1.37, 1.20 times Lorenzo at eps 1e-2, 1e-3, 1e-4 | measured by the authors with release 0.01.000 |
+| Turbulent radiative layer case, 12 held-out fields, release 0.01.002 | 1.073, 1.044, 1.027 times Lorenzo at eps 1e-2, 1e-3, 1e-4; largest error 0.9984 eps, largest integral error 0.9889 tau | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
+| Largest error over eps and largest integral error over tau, release 0.01.000 | 0.993 and 0.888 (256 x 256 field); 0.9997 and 0.9884 (six turbulent fields, anchor) | pull requests [2](https://github.com/fsantibanezleal/CAOS_Teselado/pull/2) and [6](https://github.com/fsantibanezleal/CAOS_Teselado/pull/6) |
 
-The probes behind the design (finding F11, 2026-12-18) found 2 to 3 percent of rate overhead for 16 x 16 and 32 x 32
-regions on synthetic power-law fields, against about one bit per value for halving the quantization step. On the real
-turbulent radiative layer fields the overhead is larger (F20) and the measured matrix of the product reports it per case.
+A probe behind the design (measured by the authors before release 0.01.000, synthetic 256 x 256 power-law fields of slopes
+5/3 and 3, a mark-and-refine projection at eps = 1e-3 of the range) found 1 to 4 percent of rate overhead for 16 x 16 and
+32 x 32 regions, against about one bit per value for halving the quantization step; at eps = 1e-2 on the smoother field the
+overhead reached 30 percent. On the real turbulent radiative layer fields the overhead is larger than on the synthetic field
+of the first row, and the measured matrix of the product reports it per case.
 
 Sources: `teselado/certify.py` (module and class docstrings, `_solve_k1`, `_newton_region`, `_mark_region`, `_Plan`),
-`teselado/conserve_baselines.py`, `teselado/learned/project.py`, the unit reports engine-certify, engine-anchor and
-engine-platforms of 2026-12-18, findings F11, F16, F17, F18, F20 of `plans/tesela/findings.md`, and the product design
-document (`docs/design/SDD.md`, the section on the product's own methods, which states the projection and its bound).
+`teselado/conserve_baselines.py`, `teselado/learned/project.py`, the tests under `tests/certify/`, pull requests
+[2](https://github.com/fsantibanezleal/CAOS_Teselado/pull/2), [6](https://github.com/fsantibanezleal/CAOS_Teselado/pull/6)
+and [23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23),
+[issue 22](https://github.com/fsantibanezleal/CAOS_Teselado/issues/22).

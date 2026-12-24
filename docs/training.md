@@ -62,8 +62,10 @@ sequences, one `Domain` per field, so a codec trains on fields that each have th
 structures of every distinct training and validation domain once (distinct by object, then by `sha256()`, which a `Domain`
 computes once) and raises the codec's `DomainCache` bounds to hold them all for the run; the bounds return to 64 when `fit`
 returns or raises, so encoding and decoding keep the bound. `train_seconds` measures the steps only. The memory is held for the
-whole run: measured on a 160,000-value mesh (2026-12-22), 2.7 MiB per mesh for `set-field` (leaf 256) and 21.7 MiB for the
-`tessellation` codec (peak 33.9 MiB while building), so size the training set to the memory. Before this the cache evicted at
+whole run: measured on a 160,000-value mesh with release 0.01.001, 2.7 MiB per mesh for `set-field` (leaf 256) and 21.7 MiB
+for the `tessellation` codec (peak 33.9 MiB while building;
+[pull request 18](https://github.com/fsantibanezleal/CAOS_Teselado/pull/18) reports about 22 MiB a mesh for the
+tessellation), so size the training set to the memory. Before this the cache evicted at
 64 domains and a batch drawn over hundreds of meshes rebuilt about four structures in five, seconds per step. A codec that trains on one grid raises `ValueError` ("fsq trains on one grid") for distinct
 domains; identical domains collapse to one. Length mismatches, `val_samples` without `val_domains` for a sequence, and
 `val_domains` without `val_samples` raise `ValueError`; a field of the wrong shape names its index.
@@ -120,13 +122,17 @@ A state written by an earlier release stores the value range and keeps decoding 
 `val_rel_l2_mean` is the reference a network must beat. A trained network whose `val_rel_l2` is not below it adds nothing
 over the patch means; the adaptive choice of the tessellation then stores no quantizers.
 
-Measured, in the unit's production path (engine-training-2026-12-18, 2026-12-18): 40 random point clouds of 5000 to 12000
-points (seed 7), `set-field` leaf 256, trained on 36 with validation on 4, 600 steps, evaluation every 200, CPU:
+Measured with release 0.01.000, which scaled `set-field` by the value range (release 0.01.003 replaced that scale): 40
+random point clouds of 5000 to 12000 points (seed 7), `set-field` leaf 256, trained on 36 with validation on 4, 600 steps,
+evaluation every 200, CPU:
 `curve` [[200, 0.5367], [400, 0.5467], [600, 0.5533]], `val_rel_l2_mean` 0.5335, `val_rel_l2` 0.5367 selected at step 200,
-`train_seconds` 90.9, `eval_seconds` 0.2, peak resident memory 519.4 MB. On those synthetic point clouds the network did not
-beat the patch means (the record shows it). Contrast, on real fields with GPU training (400 train fields, 4000 steps, the
-turbulent radiative layer case): set-field 0.1795 against a mean reference of 0.2185 and tessellation 0.2228 against 0.2504
-(finding F23, 2026-12-18); both curves still fell at 4000 steps, and the step times on the shared GPU were 27 ms and 89 ms.
+peak resident memory 519 MB ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8));
+`train_seconds` 90.9 and `eval_seconds` 0.2 (measured by the authors with release 0.01.000). On those synthetic point clouds
+the network did not beat the patch means, and the record shows it. Contrast, on real fields with GPU training (400 train
+fields, 4000 steps, the turbulent radiative layer case, measured by the authors with release 0.01.000): `set-field` 0.1795
+against a mean reference of 0.2185 and `tessellation` 0.2228 against 0.2504; both curves still fell at 4000 steps, and the
+step times on the shared GPU were 27 ms and 89 ms. The `set-field` figure belongs to the earlier scale; the current one is in
+"The scale of each codec family" above. The `tessellation` training has not changed since.
 
 ## Checkpoints
 
@@ -176,7 +182,7 @@ A byte or state hash of a learned codec depends on how torch rounds on the machi
 environment variable `TESELADO_TEST_PLATFORM_KEY="a|b|c"` to force the skip. The pins were recorded with 2 torch threads
 (the conftest of the learned tests sets 2). Tests that compare two runs inside one process stay unguarded. The same rule
 holds for the product: a learned description's bytes are reproducible on the machine and library versions that made them
-(finding F22, 2026-12-18). For this reason a result record of a learned codec should carry its platform.
+([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)). For this reason a result record of a learned codec should carry its platform.
 
 ## Training the `tesela` codec
 
@@ -184,5 +190,8 @@ holds for the product: a learned description's bytes are reproducible on the mac
 `state_sha256` and `training_record` reach it, and `TeselaCodec.with_base(trained_tessellation, **params)` builds the full
 codec around a trained base. The certified wrapper itself has no state.
 
-Sources: `teselado/learned/train.py`, `base.py`, `checkpoint.py`, `teselado/codecs/residual.py`, the unit reports
-engine-training-2026-12-18 and engine-learned-2026-12-18, findings F22 and F23.
+Sources: `teselado/learned/train.py`, `base.py`, `checkpoint.py`, `teselado/codecs/residual.py`,
+`tests/learned/test_training_abi.py`, `tests/learned/test_set_field_scale.py`, pull requests
+[8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8), [18](https://github.com/fsantibanezleal/CAOS_Teselado/pull/18)
+and [30](https://github.com/fsantibanezleal/CAOS_Teselado/pull/30),
+[issue 29](https://github.com/fsantibanezleal/CAOS_Teselado/issues/29).

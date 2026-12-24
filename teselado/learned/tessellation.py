@@ -49,7 +49,7 @@ ARCHITECTURE = "residual-set-field"
 POINT_BUDGET = 1 << 17  # padded points per network pass (the encoder's final pass and the decoder use the same plan)
 MAX_NODES = 512  # nodes per network pass
 TRAIN_POINTS = 1024  # points per patch in a training batch
-PREFIX_DELTA_REL = 1e-6  # delta_pre / R: covers another machine's rounding of the network decode (finding F18)
+PREFIX_DELTA_REL = 1e-6  # delta_pre / R: covers another machine's rounding of the network decode
 HEAD = ("tree", "levels", "means", "gains", "bounds")
 
 

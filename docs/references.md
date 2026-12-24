@@ -123,7 +123,6 @@ The list is grouped by the part of the package it supports. The theory pages cit
 
 ## Sources of this page
 
-The identifiers come from the research basis table of the product design document (`docs/design/SDD.md` of the
-product repository, https://github.com/fsantibanezleal/CAOS_Tesela) and from the product's research on established
-codecs, learned codecs, geometry and constraints, and the executive context (2026-12-18). The bibliographic records were
-resolved against the arXiv API, Crossref and, for entry 10, the PVLDB PDF on 2026-12-22.
+The identifiers are those of the research behind the product (https://github.com/fsantibanezleal/CAOS_Tesela) on
+established codecs, learned codecs, geometry and constraints, and the executive context (2026-12-18). The bibliographic
+records were resolved against the arXiv API, Crossref and, for entry 10, the PVLDB PDF on 2026-12-22.

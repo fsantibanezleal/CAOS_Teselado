@@ -133,7 +133,8 @@ kept fixed tree so that the decoder rebuilds the base with it. The record of `en
 For a patch with $l_n$ stages and for each prefix $r = 0..l_n$, the encoder computes the actual error of the very prediction
 the decoder will rebuild and stores its bound index:
 $$j_n^{(r)} = \text{bound\_index}\Big(\max_{i \in n}|u_i - p^{(r)}_i| + \delta_{\rm pre},\ \varepsilon\Big),\qquad \delta_{\rm pre} = 10^{-6}\,(\max u - \min u) \tag{5}$$
-where $\delta_{\rm pre}$ covers another machine's rounding of the network decode (finding F18). These indices form the `bounds`
+where $\delta_{\rm pre}$ covers another machine's rounding of the network decode (measured by the authors before release
+0.01.000: a FiLM sine decoder on a GPU and on a CPU differed by up to $1.47\times10^{-7}$ of its output range). These indices form the `bounds`
 stream. Because $B(j_n^{(r)}) \ge \max_i |u_i - p^{(r)}_i| + \delta_{\rm pre}$, a field decoded from the first $r$ stages of the
 symbols has every value within $B(j_n^{(r)})$ of the source (a patch with fewer than $r$ stages uses its own last prefix).
 
@@ -155,26 +156,73 @@ mean index to the previous leaf), `gains`, `bounds`, `symbols.q0` to `symbols.q3
 `residual`, `escapes`. The `symbols.q<k>` streams exist only up to the deepest level any leaf uses; a field on which the
 adaptive choice stores no quantizer has no symbol stream and one prefix.
 
-## 9. Measured behaviour (engine-tessellation-2026-12-18, finding F21 and F23)
+## 9. Measured behaviour
+
+Measured by the authors with release 0.01.003 unless the row says otherwise.
 
 | Quantity | Value | Source |
 |---|---|---|
-| Estimated against actual coded bits, 128 x 384 synthetic field, eps 1e-3 of the range | 231438.8 estimated, 231968 actual (0.998); on a 128 x 128 uneven field 0.923 (82009 / 88848) | engine-tessellation D5, 2026-12-18 |
-| Certified over measured bound, three forced prefixes, 128 x 384 | 1.0781, 1.0809, 1.085 (median 1.0809, max 1.085); unit tests median 1.0374, max 1.0896 (limit 1.25) | engine-tessellation D5 |
-| Adaptive tiling against the best fixed tiling (test seed 20) | 88848 against 88712 bits (1.0015) | engine-tessellation D5 |
-| Bits per value, tiny training (300 steps, CPU), 128 x 384 synthetic field | tessellation 4.719, set-field 5.721 (0.825) | engine-tessellation, Production path |
-| Encode of `tessellation` 2.94 s, of `tesela` (auto anchor and auto beta run the base several times) | 25.61 s on 128 x 384, above the 20 s target; decode 0.04 s and 0.06 s | engine-tessellation D5; finding F21 |
-| Peak CUDA memory of `tessellation` | 419.8 MiB | engine-tessellation D5 |
-| Real fields, GPU training (400 train fields, 4000 steps, turbulent radiative layer) | set-field validation relative L2 0.1795 against a patch-mean reference of 0.2185 (17.9 percent below); tessellation 0.2228 against 0.2504 (11.0 percent below, averaged over prefix depths), three quantizer levels stored | finding F23, probe network-vs-mean, 2026-12-18 |
-| The same case, one validation field at eps 1e-3 of the range | tessellation 1.516 bits per value, set-field 2.618 (0.58), both within the bound | finding F23 |
-| Step times on the shared GPU | 27 ms (set-field), 89 ms (tessellation) | finding F23 |
+| Estimated against actual coded bits of the pruned tree, 128 x 384 synthetic field, eps 1e-3 of the range, 300 CPU training steps | 336643 estimated, 345568 actual (0.974); the guard kept the pruned tree | command below |
+| Certified over measured bound, every patch at three quantizers, four held-out 37 x 34 synthetic fields, tiny network (250 steps) | median 1.0374, max 1.0896 (the test limit on the median is 1.25) | `tests/learned/test_tessellation.py`, `test_prefix_bounds_hold_and_are_tight` |
+| Payload bits against the best fixed tiling and level count, 128 x 128 field with sharp fronts (test seed 20), eps 1e-3 of the range | 88712 against 88712 (patch 8, no quantizer), ratio 1.0000 (the test limit is 1.01) | `tests/learned/test_tessellation.py`, `test_pruning_minimizes_coded_bits` |
+| Bits per value after 300 CPU training steps on 32 synthetic fields, held-out 128 x 384 field, eps 1e-3 of the range | tessellation 7.031, `set-field` at patch 16 7.810 (ratio 0.900); both networks sit at the patch means (validation relative L2 0.5185 against 0.5183, and 0.3654 against 0.3654) | command below |
+| Encode of `tessellation` with an untrained network, 128 x 384 | 3.4 to 4.8 s; 1.9 to 2.5 s with `tree_guard=False`; decode under 0.1 s | command below |
+| Encode of `tesela` (12 trials: six box shares, with and without the anchor) with an untrained network, 128 x 384 | 42 to 55 s; 21 to 34 s with `tree_guard=False`; 3.2 to 4.4 s with `beta=0.05`, `anchor="none"`; decode under 0.1 s. The default is above the 20 s the authors aimed for | command below |
+| Peak CUDA memory of `tessellation`, default configuration, training | about 420 MiB (release 0.01.000, RTX 4070 Laptop) | [pull request 7](https://github.com/fsantibanezleal/CAOS_Teselado/pull/7) |
+| Real fields, GPU training (400 training fields, 4000 steps, turbulent radiative layer), release 0.01.000 | `tessellation` validation relative L2 0.2228 against a patch-mean reference of 0.2504 (11.0 percent below, averaged over prefix depths), three quantizer levels stored; step time 89 ms on a shared GPU; both curves still fell at 4000 steps | measured by the authors with release 0.01.000; the training of this codec has not changed since ([training.md](training.md), the training fingerprint) |
+| The same case, one validation field at eps 1e-3 of the range, release 0.01.000 | `tessellation` 1.516 bits per value, `set-field` 2.618 (ratio 0.58), both within the bound. The `set-field` model used the input scale that release 0.01.003 replaced, so the ratio does not describe the current `set-field` | measured by the authors with release 0.01.000 |
 
-**A limit the sources state.** After 300 to 600 CPU steps on synthetic fields the network barely beat the patch mean
-(validation relative L2 about 0.73 against 0.728, finding F21), so the adaptive choice stored no quantizers and the gain
-came from the adaptive tree and the means alone; higher learning rates collapsed training to the mean. The longer GPU
-training on real fields (F23) beats the patch means. Whether the learned part pays on a case is therefore read from the
-training record (`val_rel_l2` against `val_rel_l2_mean`, see [training.md](training.md)), not assumed.
+The times were taken on an i9-14900HX under Windows 11 with torch 2.16.0 on CPU and 8 torch threads, on a machine
+shared with other work (two runs, 2026-12-24). The command runs from the repository root with `.` and `tests/learned` on
+`PYTHONPATH` and the `learned` extra installed, in under three minutes on that machine:
 
-Sources: `teselado/tessellate.py` and `teselado/learned/tessellation.py` (module, class and function docstrings), the unit
-report engine-tessellation-2026-12-18, findings F18, F21, F23, and the product design document (method statement of the
-tessellation with certified prefixes).
+```python
+import time
+import numpy as np
+import teselado.learned
+from learned_cases import field_on                      # tests/learned/learned_cases.py
+from teselado.codecs import get
+from teselado.domain import Domain
+from teselado.learned import TeselaCodec
+
+domain = Domain.grid((128, 384))
+x = field_on(domain, seed=39)
+eps = 1e-3 * float(x.max() - x.min())
+tau = 0.01 * eps * 16 * 16
+train = [field_on(domain, seed=s) for s in range(32)]
+
+# estimate and rate after a short training
+for name, codec in (("tessellation", get("tessellation")), ("set-field", get("set-field", patch=16))):
+    codec.fit(train, domain, steps=300, batch=16, seed=0)
+    d = codec.encode(x, domain, eps)
+    r = codec.training_record
+    print(name, "bits per value", round(d.bpv, 3), "val_rel_l2", r["val_rel_l2"], "patch means", r["val_rel_l2_mean"])
+    if name == "tessellation":
+        _, rec = codec.encode_with_record(x, domain, eps)
+        print("estimated", rec["estimate_bits"], "actual", rec["actual_bits"], "kept", rec["guard"]["kept"])
+
+# encode and decode times with an untrained network
+def timed(codec, **kwargs):
+    t0 = time.perf_counter()
+    d = codec.encode(x, domain, eps, **kwargs)
+    t1 = time.perf_counter()
+    codec.decode(d, domain)
+    print(codec.id, "encode %.2f s, decode %.3f s" % (t1 - t0, time.perf_counter() - t1))
+
+for guard in (True, False):
+    base = get("tessellation", tree_guard=guard).init_untrained(float(x.min()), float(x.max()), seed=0)
+    timed(base)
+    timed(TeselaCodec.with_base(base), tau=tau)
+    if guard:
+        timed(TeselaCodec.with_base(base, beta=0.05, anchor="none"), tau=tau)
+```
+
+**A limit of short training.** After a few hundred CPU steps on synthetic fields the network barely beats the patch mean
+(the rows above; the same was seen with release 0.01.000, where higher learning rates collapsed training to the mean), so
+the adaptive choice stores no quantizers and the gain comes from the adaptive tree and the means alone. The longer GPU
+training on real fields (table above) beats the patch means. Whether the learned part pays on a case is therefore read from
+the training record (`val_rel_l2` against `val_rel_l2_mean`, see [training.md](training.md)), not assumed.
+
+Sources: `teselado/tessellate.py` and `teselado/learned/tessellation.py` (module, class and function docstrings),
+`tests/learned/test_tessellation.py`, `tests/learned/test_tree_guard.py`, `tests/learned/learned_cases.py`, pull requests
+[7](https://github.com/fsantibanezleal/CAOS_Teselado/pull/7) and [25](https://github.com/fsantibanezleal/CAOS_Teselado/pull/25).
