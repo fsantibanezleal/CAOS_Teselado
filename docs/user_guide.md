@@ -20,8 +20,8 @@ pip install "teselado[learned]"       # + the learned codecs and the torch decod
 pip install "teselado[dev]"           # + pytest, ruff, jsonschema, build, scipy (to run the tests)
 ```
 
-Extras combine: `pip install "teselado[codecs,learned]"`. The first PyPI release is 0.1.0; until the package is published,
-install from the repository, `pip install -e ".[dev,codecs,learned]"`. For a CPU-only torch, install it first from the
+Extras combine: `pip install "teselado[codecs,learned]"`. This guide describes release 0.01.003 (PyPI 0.1.3). To work on the
+source, install from a clone of the repository, `pip install -e ".[dev,codecs,learned]"`. For a CPU-only torch, install it first from the
 PyTorch CPU index (`pip install torch --index-url https://download.pytorch.org/whl/cpu`) as the CI does.
 
 | Extra | Gives you | Fails with |
@@ -216,7 +216,8 @@ for cid in ("certified", "tightened-bound", "lsq-projection"):
 ```
 
 Options of `certified`: `beta` (a number, or `"auto"`), `anchor` (`"none"`, `"means"`, `"auto"`; use `"means"` or `"auto"` on a
-field with a near-constant background), `regions` (`blocks`, `leaves`, `given` with `labels=`), `block`, `functionals`
+field with a near-constant background), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
+a base such as `lorenzo`), `regions` (`blocks`, `leaves`, `given` with `labels=`), `block`, `functionals`
 (1, or 3 to keep two moments as well), `base` and `base_params` (any registered codec; a base that carries a trained state
 is passed to `with_base`, as in section 6).
 
@@ -324,10 +325,10 @@ never a silent fallback.
 | `ValueError: tau ... must exceed the decoder tolerance times the largest region weight` | Raise `tau` or lower `delta` |
 | `ValueError: eps must exceed the box ...` | `beta * eps` plus the tolerances leaves nothing for the base codec; lower `beta` |
 | `ValueError: non-finite value ... at index ...` | The field has NaN or infinity at the named index. Fill them before encoding (a mask is outside the package) |
-| The bytes of a learned description differ on another machine | By design: torch rounds differently across platforms. The bound and the integrals hold on the machine that wrote it; a description is reproducible on the same machine and library versions (finding F22) |
+| The bytes of a learned description differ on another machine | By design: torch rounds differently across platforms. The bound and the integrals hold on the machine that wrote it; a description is reproducible on the same machine and library versions ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)) |
 | `test_set_field_bytes_unchanged` skipped | The pinned hash is platform specific and is skipped elsewhere |
-| pytest fails at start in an environment with an old `zarr` or `numcodecs` plugin | Run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (observed in the product's pipeline environment, engine-platforms-2026-12-18) |
-| `tesela` encode takes tens of seconds | The automatic anchor and the automatic box share run the base several times: 25.6 s on a 128 x 384 field (engine-tessellation-2026-12-18). Fix `beta` and `anchor` to shorten it |
+| pytest fails at start in an environment with an old `zarr` or `numcodecs` plugin | Run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (observed by the authors with release 0.01.000) |
+| `tesela` encode takes tens of seconds | The automatic anchor and the automatic box share run the base 12 times, and each run codes every tree of the tree guard: 42 to 55 s on a 128 x 384 field on CPU with release 0.01.003 ([measured here](tessellation_theory.md), section 9). Fix `beta` and `anchor` (3.2 to 4.4 s there), or build the base with `tree_guard=False` (21 to 34 s) |
 
-Sources of the figures above: engine-tessellation-2026-12-18 and engine-platforms-2026-12-18 (coordination records) and
-finding F22.
+Sources of the figures above: [tessellation_theory.md](tessellation_theory.md), section 9, and
+[pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8).
