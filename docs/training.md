@@ -90,7 +90,13 @@ with $N$ the number of values counted, and $s = 1$ when every patch is constant.
 at a time, so the training set is never stacked. Scaling the fields by $c$ scales $s$ by $|c|$; adding a constant leaves it
 unchanged. The value range is the wrong scale here: on fields whose deviations are small against their range the scaled
 input is tiny beside the Fourier features of the coordinates, and the network stays at the patch means (measured on
-synthetic fields of range about 900 times the deviation RMS, and on product fields, finding F31).
+synthetic fields of range about 900 times the deviation RMS, in `tests/learned/test_set_field_scale.py`, and on 7 of 21
+models trained on public simulation data, [issue #29](https://github.com/fsantibanezleal/CAOS_Teselado/issues/29)).
+
+Measured after the change, 3,000 steps on an RTX 4070 Laptop, validation relative L2 over that of the patch means alone:
+PDEBench diffusion-reaction at patch 16 0.824, 0.777 and 0.686 for seeds 0, 1 and 2 (1.000 before, at 29,000 steps);
+PDEBench shallow water at patch 8 0.348 (0.803 before, at 3,000 steps); AirfRANS pressure at leaf 256 0.840, with 48
+training meshes (1.081 before, with 128 training meshes and 5,000 steps).
 
 A state written by an earlier release stores the value range and keeps decoding the same bytes: `set-field` reads
 `(lo, hi)` only as the scale $2 / (\text{hi} - \text{lo})$.
