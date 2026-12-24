@@ -28,6 +28,7 @@ The package is `teselado/`. The core imports only `numpy` and `constriction` (th
 | `teselado.conserve_baselines` | `lsq-projection` and `tightened-bound`, the two constraint baselines the certified recovery is measured against | core |
 | `teselado.tessellate` | Candidate trees, the stream cost model, optimal tree pruning, the tree flag stream and the bound grid | core (torch-free) |
 | `teselado.learned` | The learned tokenizers, the tessellation codec, the full `tesela` codec, training, checkpoints and the torch decoder platform | extra `learned` |
+| `teselado.training_abi` | The training fingerprint of each codec ([training.md](training.md)) | core (torch-free) |
 
 `import teselado` and `import teselado.codecs` never import torch (the test `tests/learned/test_core_imports.py` checks it
 in a subprocess). `import teselado.learned` raises an `ImportError` that names the install command when the extra is
@@ -100,11 +101,14 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
   device; the base decode, the refinement and the targets stay on the CPU. A missing torch or device is an error, never a
   silent fall back to numpy. The pointwise bound holds whatever multiplier a platform computes (see
   [certified_recovery_theory.md](certified_recovery_theory.md)).
-* Measured parity (engine-platforms-2026-12-18): torch on CPU matches numpy to 1e-12 of the range on every test field; CUDA
-  matches within the decoder tolerance `delta`; the bound and the integrals hold on both. Decoder reproducibility finding
-  F10 and F18 (plans/tesela/findings.md, 2026-12-18): a sine-activation decoder differs between CPU and GPU by at most
-  1.5e-7 of the value range, which is above `delta` at `eps = 1e-4` of the range; therefore a learned base always decodes on
-  the CPU, and the cross-platform guarantee covers the projection given `v0`.
+* Parity: torch on CPU matches numpy to 1e-12 of the range on every test field
+  (`tests/learned/test_project_torch.py`, `test_torch_cpu_matches_numpy`); CUDA matches within the decoder tolerance `delta`
+  (`test_torch_cuda_matches_numpy_within_delta`, which needs a GPU); the bound and the integrals hold on both
+  (`test_decode_backend_torch_keeps_bound_and_integrals`).
+* A learned network is less reproducible than the projection: a FiLM sine decoder differed between a GPU and a CPU by up to
+  1.47e-7 of its output range (measured by the authors before release 0.01.000, float32, TF32 on or off), which is above
+  `delta` at `eps = 1e-4` of the range. Therefore a learned base always decodes on the CPU, and the cross-platform guarantee
+  covers the projection given `v0`.
 
 ## Determinism rules
 
@@ -115,9 +119,10 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
 * Every network forward pass inside `encode` and `decode` runs under `deterministic_cpu`: no gradients, deterministic
   algorithms, one intra-op thread, float32 on the CPU.
 * A byte or state hash of a learned codec is reproducible on the machine and library versions that made it, not across
-  machines (finding F22, develop CI run 50353959578, 2026-12-18). The tests that pin such a hash carry a platform key
+  machines: torch rounds differently across platforms, and a pinned hash recorded on Windows failed on the Linux runners
+  ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)). The tests that pin such a hash carry a platform key
   `(sys.platform, platform.machine(), torch.__version__)` and skip elsewhere.
-* The torch thread count enters the pinned hashes: the learned tests set 2 threads (engine-training-2026-12-18).
+* The torch thread count enters the pinned hashes: the learned tests set 2 threads (`tests/learned/conftest.py`).
 * The Legendre codec orthonormalizes its basis by modified Gram-Schmidt run twice in a fixed column order (not LAPACK QR),
   so the signs of the columns are fixed by construction and the encoder and the decoder agree on any platform.
 * Domain hashes cover stored data only, never a value derived through the platform's math library.
@@ -131,11 +136,14 @@ Corruption and misuse raise, they do not decode silently.
   a prefix rule, a failed CRC-32, trailing bytes, a codec or domain mismatch.
 * Before the contract carried a checksum, a bit flip inside a stream body was caught only when it broke the ANS state:
   300 random single-bit flips in the streams of a 64 x 64 Lorenzo description raised in 283 cases and decoded silently to a
-  wrong field in 17 (engine-core-2026-12-18, finding F15). Contract 1.1.0 adds a CRC-32 per stream and refuses all 300.
+  wrong field in 17 ([pull request 1](https://github.com/fsantibanezleal/CAOS_Teselado/pull/1)). Contract 1.1.0 adds a
+  CRC-32 per stream and refuses all 300 (`tests/core/test_description.py`,
+  `test_every_single_bit_flip_in_the_streams_of_a_real_description_is_detected`).
 * `NotApplicableError` (a `ValueError`) reports that a codec cannot run on a domain kind or shape, with the reason; the
   product records the cell as not applicable instead of a failure.
 * The certified encoder decodes in the same process and checks the bound and every integral before returning; a failure
   raises `RuntimeError` naming the value or the region.
 
-Sources of the numbers on this page: `wip/tesela/engine-core-2026-12-18.md`, `engine-platforms-2026-12-18.md`,
-`engine-training-2026-12-18.md` and `plans/tesela/findings.md` (F10, F15, F18, F22) of the coordination records.
+Sources of the numbers on this page: `tests/learned/test_project_torch.py`, `tests/learned/conftest.py`,
+`tests/core/test_description.py`, pull requests [1](https://github.com/fsantibanezleal/CAOS_Teselado/pull/1) and
+[8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8).

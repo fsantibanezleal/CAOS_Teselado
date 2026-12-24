@@ -128,15 +128,16 @@ platform (`learned`) are extras that register their codecs when imported. See [d
   tessellation and three conserving codecs (see [docs/codecs.md](docs/codecs.md)).
 * A pointwise bound verified inside `encode` for every codec, with exact storage of any value a codec could not hold.
 * The certified conservative recovery: a pointwise bound and every region integral at once, on any error-bounded base codec,
-  with value-level refinement, an automatic box share and a mean-anchored base.
+  with value-level refinement, an automatic box share, a mean-anchored base and region grid offsets.
 * Decoder platforms of the certified projection: numpy reference, torch on CPU and CUDA in float64.
-* Bound-targeted tessellation by optimal tree pruning on the coded bits, with certified bounds per patch and prefix and
-  truncatable descriptions.
+* Bound-targeted tessellation by optimal tree pruning on the estimated coded bits, with a guard that also codes every fixed
+  tree of the patch range and keeps the fewest payload bits, certified bounds per patch and prefix and truncatable
+  descriptions.
 * A self-describing container with a JSON schema, canonical header, a CRC-32 per stream and strict checks on read
   ([docs/container.md](docs/container.md)).
 * Static-model ANS entropy coding of integer streams through `constriction`.
-* Training with a record (validation curve, patch-mean reference, timings), per-field domains, and checkpoints verified by
-  hash ([docs/training.md](docs/training.md)).
+* Training with a record (validation curve, patch-mean reference, timings), per-field domains, checkpoints verified by
+  hash and a training fingerprint per codec ([docs/training.md](docs/training.md)).
 * Error, spectral and region-integral metrics in float64; a codec registry for new codecs.
 * The core imports no torch; extras are optional and fail with the install command.
 
@@ -148,17 +149,18 @@ Every release is archived on Zenodo under the concept DOI [10.5281/zenodo.255121
 `numpy>=1.26` and `constriction>=0.4`. Continuous integration runs the tests on Python 3.11 and 3.13 and checks that the core
 declares exactly those two requirements.
 
-Measured, with the source of each figure (coordination records of the product, 2026-12-18):
+Measured with release 0.01.003 unless the row says otherwise. Each source is a test of this repository, a pull request or a
+page with the command that reproduces the figure.
 
 | Quantity | Value | Source |
 |---|---|---|
-| Rate of `certified` over plain Lorenzo, 256 x 256 power-law field, block 16, eps 1e-3 of the range | 1.0468 with `beta="auto"` | engine-certify, second round |
-| The same, on six held-out fields of a turbulent radiative layer case, eps 1e-2, 1e-3, 1e-4 of the range | 1.419, 1.189, 1.080 with the mean anchor (2.438, 1.477, 1.338 without) | engine-anchor; finding F20 |
-| Largest error over eps and largest integral error over tau on those fields | 0.9997 and 0.9884 | engine-anchor |
-| Estimated over actual coded bits of the tessellation, 128 x 384 field | 0.998 | engine-tessellation |
-| Certified over measured prefix bound, same field | median 1.081, maximum 1.085 | engine-tessellation |
-| Learned networks against the patch-mean reference, real fields, GPU training | set-field 17.9 percent below, tessellation 11.0 percent below | finding F23 |
-| Encode time of `tesela`, 128 x 384 field | 25.6 s (above the 20 s target) | engine-tessellation; finding F21 |
+| Rate of `certified` over plain Lorenzo, 256 x 256 synthetic power-law field (slope -3), 16 x 16 blocks, eps 1e-3 of the range, tau 0.01 eps W, `beta="auto"` | 1.0189 (199928 against 196216 payload bits) | [test_certified.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/certify/test_certified.py), `test_rate_overhead_is_recorded_and_bounded` |
+| The same ratio, median over 12 held-out fields of a turbulent radiative layer case (The Well, 128 x 384), eps 1e-2, 1e-3, 1e-4 of the range (release 0.01.002) | 1.073, 1.044, 1.027 | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
+| Largest error over eps and largest integral error over tau on those fields (release 0.01.002) | 0.9984 and 0.9889 | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
+| Certified over measured prefix bound of the tessellation, 37 x 34 synthetic fields, tiny network, every patch at three quantizers | median 1.037, maximum 1.090 | [test_tessellation.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/learned/test_tessellation.py), `test_prefix_bounds_hold_and_are_tight` |
+| Estimated over actual coded bits of the pruned tessellation, 128 x 384 synthetic field, eps 1e-3 of the range, 300 CPU training steps | 0.974 | [command](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/tessellation_theory.md), section 9 |
+| `set-field` validation relative L2 over that of the patch means alone, 3,000 steps (not a finished training) | PDEBench diffusion-reaction, patch 16: 0.824, 0.777, 0.686 (seeds 0, 1, 2); PDEBench shallow water, patch 8: 0.348; AirfRANS pressure, leaf 256: 0.840 | [pull request 30](https://github.com/fsantibanezleal/CAOS_Teselado/pull/30) |
+| Encode time of `tesela` with default parameters, 128 x 384 synthetic field, untrained network, CPU (i9-14900HX, 8 torch threads, machine shared with other work) | 42 to 55 s over two runs; 21 to 34 s with `tree_guard=False` on the base; 3.2 to 4.4 s with `beta=0.05`, `anchor="none"` | [learned_cases.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/learned/learned_cases.py) and the [command](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/tessellation_theory.md), section 9 |
 
 The overhead of the certified recovery depends on the field and is larger on fields that are mostly a near-constant background;
 the product's benchmark reports it per case.
@@ -243,6 +245,7 @@ teselado/
   metrics.py           error, spectral and region-integral metrics
   certify.py           certified conservative recovery and its projection solvers
   conserve_baselines.py  lsq-projection and tightened-bound
+  training_abi.py      the training fingerprint per codec
   tessellate.py        candidate trees, cost model, optimal pruning, tree flags
   codecs/              base (protocol, registry, escapes), lorenzo, external, pod, shapegain, legendre, residual
   learned/             tokenizers, set-field, tessellation and tesela, training, checkpoints, torch projection
@@ -280,6 +283,7 @@ tests/                 core, codecs, certify, tessellate, learned
 | `SetFieldCodec`, `SetFieldNet`, `Tessellation` | `teselado.learned.setfield` | `set-field`, its network and its fixed tessellation |
 | `TessellationCodec`, `TeselaCodec`, `ResidualSetField`, `unit_coords`, `patch_scale`, `chunk_plan` | `teselado.learned.tessellation` | `tessellation`, `tesela` and their network helpers |
 | `fit` | `teselado.learned.train` | Train a learned codec; returns the training record |
+| `of`, `TRAINING_ABI`, `TRAINING_ABI_SINCE` | `teselado.training_abi` | The training fingerprint of each codec (no torch needed) |
 | `save_checkpoint`, `load_checkpoint`, `Checkpoint`, `n_parameters` | `teselado.learned.checkpoint` | Checkpoints verified by size and hash |
 | `LearnedCodec`, `DomainCache`, `parse_state`, `relative_l2` | `teselado.learned.base` | The base of the learned codecs, the structure cache, the state parser, the relative L2 |
 | `project_torch`, `check_device` | `teselado.learned.project` | The certified projection on torch (CPU, CUDA) |

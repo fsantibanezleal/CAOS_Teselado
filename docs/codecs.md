@@ -5,8 +5,7 @@ error-bounded: `encode(values, domain, eps)` returns a [`Description`](container
 source at every value, because the base class decodes the streams in the same process and stores any value still outside
 `eps` exactly in the `escapes` stream. The conserving codecs also take `tau`.
 
-`available()` after `import teselado.codecs` and `import teselado.learned` lists exactly the 18 ids of the tables below
-(checked by the registry test of the documentation, see the report of the documentation unit).
+`available()` after `import teselado.codecs` and `import teselado.learned` lists exactly the 18 ids of the tables below.
 
 | Id | Family | Extra | Domains | Bit-exact decode |
 |---|---|---|---|---|
@@ -35,8 +34,8 @@ that encoded; another machine may differ by rounding (see [architecture.md](arch
 
 The common stream is the last pair of every error-bounded codec: `residual` (the dual-quantized difference between the
 source and the prediction at `eps`, ANS coded) and `escapes` (values the codec could not hold, empty when none). Measured
-escapes: zero on every test field of the engine unit for the external codecs and the patch codecs
-(engine-codecs-2026-12-18, D1).
+escapes: zero bytes for every codec on every field of the rate table below (release 0.01.003); `tests/codecs/test_external.py`
+and `tests/codecs/test_patch_codecs.py` assert it on their 2D fields.
 
 ## Prediction and entropy coding
 
@@ -69,7 +68,7 @@ a 1D array along `point_order(domain)`.
 | Id | Mode | Notes |
 |---|---|---|
 | `sz3` | absolute error at `eps` | Through `pysz` |
-| `zfp` | fixed accuracy, tolerance `eps` | The mode is conservative: the measured error is 0.19 to 0.34 of `eps` (engine-codecs-2026-12-18) |
+| `zfp` | fixed accuracy, tolerance `eps` | The mode is conservative: the measured error is 0.19 to 0.34 of `eps` on the fields of the rate table below (release 0.01.003) |
 | `sperr` | point-wise absolute at `eps`, through the HDF5 filter | A 1D array, or any array with an axis of size 1, makes the filter fail and can crash the process, so the codec raises `NotApplicableError` for `ndim < 2` and for any axis below 2 |
 
 Parameters: none. Streams: `external` (role external, coder external), `escapes`. Extra: `codecs` (`pysz`, `zfpy`,
@@ -127,10 +126,12 @@ best uniform degree, priced with the real coder, so it is never larger than its 
 
 ### Measured rates of the codecs above
 
-Payload bits per value on the test field `smooth_field` plus 1 percent noise of the engine tests (grid2 is 128 x 96, grid1,
-grid3, latlon, mesh2d and pointcloud as in the unit), eps as a fraction of the value range; source
-engine-codecs-2026-12-18, D5 table and Second round (legendre re-measured), 2026-12-18. These are the unit's test fields,
-not the product's cases.
+Payload bits per value on the synthetic fields of the repository's codec tests, measured by the authors with release
+0.01.003. Each cell is `fitted(codec, domain)` encoding `field_for(domain)` on `make_domain(kind)`, all three from
+[`tests/codecs/codec_cases.py`](../tests/codecs/codec_cases.py), with eps as the fraction of the value range shown
+(`field_for` adds 1 percent noise; `grid2` is 128 x 96, `grid1` 1000 values, `grid3` 20 x 18 x 17, `latlon` 45 x 60,
+`mesh2d` 396 nodes, `pointcloud` 700 points; `shape-gain-vq` uses 5 codebook bits). These are test fields, not the product's
+cases.
 
 | codec | grid2 1e-2 | grid2 1e-3 | grid2 1e-4 | grid1 1e-3 | grid3 1e-3 | latlon 1e-3 | mesh2d 1e-3 | pointcloud 1e-3 |
 |---|---|---|---|---|---|---|---|---|
@@ -141,11 +142,12 @@ not the product's cases.
 | sperr | 2.583 | 5.852 | 9.139 | n/a | 8.716 | 6.421 | n/a | n/a |
 | patch-pca | 1.068 | 2.539 | 5.908 | 4.760 | 2.892 | 4.367 | n/a | n/a |
 | shape-gain-vq (5 bits) | 1.360 | 4.077 | 7.884 | 5.344 | 4.080 | 5.476 | n/a | n/a |
-| legendre (second round) | 0.760 | 3.273 | 7.541 | 7.384 | 7.043 | 4.207 | 11.879 | 8.766 |
+| legendre | 0.760 | 3.273 | 7.541 | 7.384 | 7.043 | 4.207 | 11.879 | 8.766 |
 
 The maximum error over eps was at most 1.000 for every codec in those runs (zfp 0.19 to 0.34). Legendre is above Lorenzo on
-1D and 3D grids because every coefficient of a noisy field is a distinct large integer that pays its table entry; it is
-below Lorenzo on mesh2d, pointcloud and grid2 at 1e-2 (same report).
+1D and 3D grids because every coefficient of a noisy field is a distinct large integer that pays its table entry
+([pull request 3](https://github.com/fsantibanezleal/CAOS_Teselado/pull/3)). In the table it is below Lorenzo on mesh2d,
+pointcloud and grid2 at 1e-2.
 
 ## Learned codecs
 
@@ -165,7 +167,7 @@ bound at an untrained rate. `bit_exact_decode = False`.
 | `set-field` | Fixed tessellation (`patch` x `patch` blocks, or k-d leaves of at most `leaf` points); set encoder, FSQ to one symbol per patch, FiLM sine decoder, patch means coded apart | `patch` 16 (studied 8, 16, 32), `leaf` 256 (studied 64, 256, 1024), `width` 128, `siren_width` 64 | `symbols`, `side`, `residual`, `escapes` |
 | `tessellation` | Adaptive tiling and per-patch levels by optimal pruning, residual set-field network, certified prefixes ([tessellation_theory.md](tessellation_theory.md)) | `width` 128, `siren_width` 64, `n_quantizers` 4, `fsq_levels` [8, 8, 8, 5, 5, 5], `p_max` 64, `p_min` 8, `l_max` 1024, `l_min` 64, `adapt_tree` true, `tree_guard` true (with `adapt_tree`, also code every fixed tree of the patch range and keep the description with the fewest payload bits), `adapt_levels` true, `fixed_patch`, `fixed_levels` (none), `iterations` 2 | `tree`, `levels`, `means`, `gains`, `bounds`, `symbols.q0`..., `residual`, `escapes`; prefixes in the header |
 
-Notes drawn from the unit report (engine-learned-2026-12-18) and the code:
+Notes on the learned codecs:
 
 * `rfsq` records in the header, for every prefix, the payload bits and a measured bound (the prediction without the
   residual) rounded up on the grid $\varepsilon\,2^{k/8}$; bounds never increase with the level.
@@ -176,9 +178,11 @@ Notes drawn from the unit report (engine-learned-2026-12-18) and the code:
   square over the training fields ([training.md](training.md), "The scale of each codec family"; the state stores
   $(\text{lo}, \text{hi}) = (-s, s)$, and a state written by an earlier release stores the value range and decodes unchanged);
   a layer norm sits before the FSQ head (without it the symbols collapsed to one value in training).
-* Peak CUDA memory of the default configurations in the unit's memory test: `vqvae` 0.723 GiB, `fsq` 0.722 GiB, `rfsq` 0.722 GiB,
-  `ae-predictor` 0.080 GiB, `set-field` 0.175 GiB, `tessellation` 419.8 MiB (engine-learned-2026-12-18 D3 and
-  engine-tessellation-2026-12-18 D5, RTX 4070 Laptop, 2026-12-18).
+* Peak CUDA memory of the default configurations in training, measured with release 0.01.000 on an RTX 4070 Laptop:
+  0.08 to 0.72 GiB for `vqvae`, `fsq`, `rfsq`, `ae-predictor` and `set-field`
+  ([pull request 5](https://github.com/fsantibanezleal/CAOS_Teselado/pull/5)) and about 420 MiB for `tessellation`
+  ([pull request 7](https://github.com/fsantibanezleal/CAOS_Teselado/pull/7)); `test_memory_budget_on_cuda` in
+  `tests/learned/` asserts the budget.
 
 ## Conserving codecs
 
