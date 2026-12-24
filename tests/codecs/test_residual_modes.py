@@ -132,7 +132,7 @@ def test_plain_writes_the_bytes_of_release_0_1_3(name):
     assert [(n, d) for n, d in desc.streams] == [(n, d) for n, d in want.streams]
     a, b = desc.header, want.header
     a["codec"]["engine_version"] = b["codec"]["engine_version"]
-    assert a == b
+    assert {k: v for k, v in a.items() if k != "crc32"} == b  # the seal of the header came after 0.1.3
 
 
 @pytest.mark.parametrize("name", list(P.PLAIN))
@@ -150,7 +150,9 @@ def test_an_adaptive_codec_reads_the_descriptions_of_release_0_1_3(name):
     assert np.array_equal(adaptive, plain)
     want = np.load(P.PINNED / f"{name}.npy")
     learned = cid in LEARNED and _platform_key() != PINNED_PLATFORM
-    assert np.abs(adaptive.astype(np.float64) - want).max() <= (1e-3 * desc.header["bound"]["eps"] if learned else 1e-6)
+    span = desc.header["value"]["max"] - desc.header["value"]["min"]
+    delta = min(1e-6 * span, 1e-3 * desc.header["bound"]["eps"])  # the decoder tolerance of this description
+    assert np.abs(adaptive.astype(np.float64) - want).max() <= (delta if learned else 1e-6)
 
 
 # the states ---------------------------------------------------------------------------------------------------------

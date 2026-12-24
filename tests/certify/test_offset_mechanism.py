@@ -5,6 +5,7 @@ import copy
 
 import numpy as np
 import pytest
+from conftest import resealed
 from helpers import integral_errors, mesh_domain, region_weights
 
 from teselado import offsets as O
@@ -260,7 +261,7 @@ def test_the_decoder_refuses_auto_and_a_corrupt_header():
         header = copy.deepcopy(desc.header)
         header["codec"]["params"].update(changes)
         with pytest.raises(DescriptionError, match=msg):
-            codec.decode(Description(header, list(desc.streams)), dom)
+            codec.decode(resealed(header, desc.streams), dom)
 
 
 @pytest.mark.parametrize("payload", ["index", "length", "missing"])
@@ -285,7 +286,7 @@ def test_the_decoder_refuses_a_corrupt_offsets_stream(payload):
         entry.pop("crc32")
         streams[-1] = ("offsets", data)
     with pytest.raises(DescriptionError, match="offsets"):
-        codec.decode(Description(header, streams), dom)
+        codec.decode(resealed(header, streams), dom)
 
 
 def test_recovery_inputs_of_the_offset_mechanism_rebuild_the_values():

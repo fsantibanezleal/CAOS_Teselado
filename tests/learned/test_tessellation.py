@@ -626,6 +626,7 @@ def test_set_field_bytes_unchanged():
         codec = get("set-field", **PARAMS["set-field"]).init_untrained(lo=-3.0, hi=5.0, seed=0)
         desc = codec.encode(x, dom, eps_of(x, 0.01))
         desc.header["codec"]["engine_version"] = PIN_ENGINE_VERSION
+        del desc.header["crc32"]  # the pinned bytes predate the seal of the header
         got = hashlib.sha256(desc.to_bytes()).hexdigest()
         assert got == want, kind
 

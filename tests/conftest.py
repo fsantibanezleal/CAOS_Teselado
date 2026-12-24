@@ -19,3 +19,10 @@ def smooth_field(shape, rng, noise=0.01, dtype="float64"):
         f += np.sin(2.0 * np.pi * (k + 1.5) * g) + 0.5 * np.cos(7.0 * g + k)
     f += noise * rng.standard_normal(shape)
     return f.astype(dtype)
+
+
+def resealed(header, streams):
+    """A description of a header altered on purpose, sealed again, so the check the test names is reached."""
+    from teselado.description import Description, seal
+
+    return Description(seal(header), list(streams))

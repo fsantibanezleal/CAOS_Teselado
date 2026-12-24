@@ -36,6 +36,7 @@ _SMOOTH_INDEX = 0.02
 _MAX_PASSES = 4
 _MIN_GAIN = 5e-4
 DENSE_FILL = 3  # a box of at most this many cells per member is evaluated densely
+OFFSET_LIMIT = 65536  # the largest offset count an encoder writes and a decoder reads
 
 
 def offset_count(eps_q: float, w_max: float, tau_p: float) -> int:
@@ -44,9 +45,15 @@ def offset_count(eps_q: float, w_max: float, tau_p: float) -> int:
     return int(math.floor(eps_q * w_max / tau_p)) + 1
 
 
+def offset_of(step: float, k: int, j) -> np.ndarray:
+    """The offsets ``(j - floor(K/2)) step / K`` of the indices ``j`` (float64), bit for bit the entries of
+    :func:`offset_table` without building it."""
+    return (np.asarray(j, dtype=np.int64) - k // 2) * float(step) / k
+
+
 def offset_table(step: float, k: int) -> np.ndarray:
     """The K offsets ``(j - floor(K/2)) step / K`` (float64, multiplied then divided): centred, and one of them is 0."""
-    return (np.arange(k) - k // 2) * float(step) / k
+    return offset_of(step, k, np.arange(k))
 
 
 def region_errors(r, w, labels, n_regions: int, step: float, k: int) -> np.ndarray:
@@ -356,6 +363,7 @@ def read_offsets(data: bytes, coder: str, n_regions: int, k: int) -> np.ndarray:
 
 
 __all__ = [
-    "changed_symbols", "choose", "offset_count", "offset_table", "offsets_stream", "pack_offsets", "read_offsets",
+    "OFFSET_LIMIT", "changed_symbols", "choose", "offset_count", "offset_of",
+    "offset_table", "offsets_stream", "pack_offsets", "read_offsets",
     "region_errors", "unpack_offsets",
 ]

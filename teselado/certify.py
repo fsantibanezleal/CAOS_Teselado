@@ -54,7 +54,7 @@ from teselado.codecs.base import Codec, EscapeCoder, check_input, get, register
 from teselado.description import Description, DescriptionError, StreamSpec, make_description, make_header
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
-from teselado.offsets import choose, offset_count, offset_table, offsets_stream, read_offsets
+from teselado.offsets import OFFSET_LIMIT, choose, offset_count, offset_of, offsets_stream, read_offsets
 from teselado.residual_coding import header_params
 from teselado.tree import KdTree
 
@@ -527,7 +527,7 @@ def _offset_specs(base: Codec, x, domain: Domain, eps_q: float, w, labels, n_reg
     r = x.reshape(-1).astype(np.float64) - p
     step = 2.0 * eps_q
     j = choose(r, w, labels, n_regions, step, k, tau_p, layout=base.residual_layout(domain), choice=choice)
-    q = np.rint((r - offset_table(step, k)[j][labels]) / step).astype(np.int64)
+    q = np.rint((r - offset_of(step, k, j)[labels]) / step).astype(np.int64)
     data = dict(base_desc.streams)
     specs = []
     for e in base_desc.header["streams"]:
@@ -551,6 +551,10 @@ def _offset_values(
     data = dict(description.streams)
     if data.get("base.escapes") != b"":
         raise DescriptionError("the base.escapes stream must be present and empty")
+    if k > OFFSET_LIMIT:
+        raise DescriptionError(f"offset_count {k} is above the limit of {OFFSET_LIMIT}")
+    if k == 1 and "offsets" in data:
+        raise DescriptionError("an offsets stream is present although offset_count is 1")
     p, q = base.residual_parts(base_desc, domain)
     if k > 1:
         entry = next((e for e in description.header["streams"] if e["name"] == "offsets"), None)
@@ -560,7 +564,7 @@ def _offset_values(
     else:
         j = np.zeros(n_regions, dtype=np.int64)
     step = 2.0 * eps_q
-    o = offset_table(step, k)[j][labels]
+    o = offset_of(step, k, j)[labels]
     if perturb is not None:
         p = np.asarray(perturb("p", p.copy()), dtype=np.float64)
     if device is None:
@@ -654,6 +658,7 @@ class _Wrapper(Codec):
         return "blocks" if domain.kind in ("grid", "latlon") else "leaves"
 
     def _check_header(self, description: Description, domain: Domain):
+        description.check_seal()
         h = description.header
         if h["codec"]["id"] != self.id:
             raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
@@ -1465,6 +1470,7 @@ def recovery_inputs(description: Description, domain: Domain, *, labels=None, co
     Descriptions of ``certified`` and of its subclasses (``tesela``) qualify. A description whose base carries trained
     state needs ``codec``, the instance holding that state (the default builds one from the header, stateless).
     """
+    description.check_seal()
     h = description.header
     if codec is None:
         cls = _codec_class(h["codec"]["id"])

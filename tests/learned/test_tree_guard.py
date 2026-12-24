@@ -162,6 +162,7 @@ def test_tree_guard_false_keeps_the_bytes_of_the_release_before_the_guard():
         pytest.skip(f"the byte pin was recorded on {PIN_PLATFORM}: it is platform-specific (rounding of torch)")
     desc = _codec(tree_guard=False).encode(bump_field(), Domain.grid((N, N)), 1e-2)
     desc.header["codec"]["engine_version"] = PIN_ENGINE_VERSION
+    del desc.header["crc32"]  # the pinned bytes predate the seal of the header
     assert desc.payload_bits == 5288
     want = "daeb4c1b26b568f1c14dd148286bbc9012b96b46468ccf00d50f54adfcf6ab32"
     assert hashlib.sha256(desc.to_bytes()).hexdigest() == want

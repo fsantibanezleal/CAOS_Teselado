@@ -22,6 +22,8 @@ LEARNED = Path(__file__).resolve().parents[2] / "teselado" / "learned"
 # residual's integers are coded. It stays out of `arch_params()` and of the state, and `fit`, the losses, the networks
 # and the checkpoint loader do not use it.
 # tessellation.py: re-pinned for the record of a kept fixed tree, moved to certify.recording_base (encode-only).
+# tessellation.py, tokenizer.py: re-pinned for the sealed header (checked before a decode, rebuilt after an
+# encode); fit and the loader use neither.
 PINNED = {
     "aepredictor.py": "f720ee98aa9279fd529943721ff1a50f343e18241d70357281a5fa06b4563b83",
     "base.py": "4d0b1c503a1e94263a8eee141277bce9dce16b55c681e077234f038e19a8cb85",
@@ -29,8 +31,8 @@ PINNED = {
     "nets.py": "2ecc94fd66f6c63cb58f55fcd4e3297212d887b71d267f3a9dba2c20387bf21a",
     "project.py": "bc3947d901495138b0b939846afceff0cc4e654293a051d83380e6a4f50d6e39",
     "setfield.py": "aa6a1c9b503a53525ebe81275a63ed96c18af8ee1bb02eee3cef441ef5b8478d",
-    "tessellation.py": "b913e613d64c72e80c6dfc9db109c8c6c45b7821633b62db75acbf082625f268",
-    "tokenizer.py": "5ed929e598fb4b0f4a50f445a31bc8a82729bfd34feacd24d2257c037da33857",
+    "tessellation.py": "638396c933205f1b31435f052fdcee5b34891e05735d8f3ae41d58ade74798e1",
+    "tokenizer.py": "aea93b4a51d1f03754f376689a8e176665265de150631da06be424ec48734dbe",
     "train.py": "8b868a4ac795b66c41e7df0e555705d60265fdef275c8f69f93067d3e2b27f14",
 }
 
