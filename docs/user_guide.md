@@ -196,7 +196,12 @@ print(sorted(r)[:6], "...")
 
 Both printed ratios are at most 1.0 by construction, and the encoder raises `RuntimeError` if it cannot make them so. The
 baselines are registered under `lsq-projection` (keeps the integrals, may break the pointwise bound) and `tightened-bound`
-(keeps both by shrinking the bound, at a larger rate); compare them on your field before choosing:
+(keeps both by shrinking the bound, at a larger rate). Two published methods that hold both are registered too:
+`running-budget`, which gives every value the bound that the remaining error budget of its region allows (Jiao et al.,
+doi:10.14778/3574245.3574255; parameters `level_base` 2.0 and `early_share` 1.0 or 2.0), and `restore`, which runs a base
+codec and then stores source values exactly in every region out of tolerance (QPET, doi:10.14778/3742728.3742739;
+parameters `base`, `base_params` and `tighten`). What differs from the papers is in [codecs.md](codecs.md).
+Compare them on your field before choosing:
 
 ```python
 import numpy as np
@@ -209,7 +214,7 @@ domain = Domain.grid(x.shape)
 eps = 1e-3 * float(x.max() - x.min())
 tau = 0.01 * eps * 16 * 16
 
-for cid in ("certified", "tightened-bound", "lsq-projection"):
+for cid in ("certified", "tightened-bound", "running-budget", "restore", "lsq-projection"):
     codec = get(cid, block=16)
     d = codec.encode(x, domain, eps, tau=tau)
     y = codec.decode(d, domain)

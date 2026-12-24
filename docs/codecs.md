@@ -5,7 +5,7 @@ error-bounded: `encode(values, domain, eps)` returns a [`Description`](container
 source at every value, because the base class decodes the streams in the same process and stores any value still outside
 `eps` exactly in the `escapes` stream. The conserving codecs also take `tau`.
 
-`available()` after `import teselado.codecs` and `import teselado.learned` lists exactly the 19 ids of the tables below.
+`available()` after `import teselado.codecs` and `import teselado.learned` lists exactly the 21 ids of the tables below.
 
 | Id | Family | Extra | Domains | Bit-exact decode |
 |---|---|---|---|---|
@@ -27,6 +27,8 @@ source at every value, because the base class decodes the streams in the same pr
 | `tesela` | Conserving wrapper on `tessellation` | `learned` | any 2D domain | no |
 | `lsq-projection` | Constraint baseline | none | all | via base |
 | `tightened-bound` | Constraint baseline | none | all | via base |
+| `running-budget` | Constraint baseline | none | all | no |
+| `restore` | Constraint baseline | none | all | via base |
 | `offset-grid` | Offsets chosen for rate (no tolerance) | as the base | where the base has a residual grid | via base |
 
 A codec outside its domains raises `NotApplicableError` with the reason. "Bit exact" means `bit_exact_decode = True` on the
@@ -198,6 +200,8 @@ Notes on the learned codecs:
 | `tesela` | `certified` with `tessellation` as the base; the network state lives in the base (`fit`, `init_untrained`, `load_state`, `save_state`, `with_base`) | as `certified`, `base` `tessellation`, `target_prediction` `neighbors` | as `certified`, base streams `base.tree`, ... |
 | `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $r_k/W_k$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
 | `tightened-bound` | The base codec at `min(eps, (tau - delta W_max) / W_max)`; the pointwise bound alone implies every region integral within `tau`; no side streams | `base`, `base_params`, `regions`, `block`, `delta` | `base.<stream>`... |
+| `running-budget` | Every value gets the bound that the remaining budget of its region allows; the level of the bound is coded ([below](#running-budget)) | `level_base` 2.0, `early_share` 1.0, `regions`, `block`, `delta` | `levels`, `residual` |
+| `restore` | The base codec at a finer bound, then source values stored exactly in every region out of tolerance ([below](#restore)) | `base` `lorenzo`, `base_params`, `tighten` `"auto"`, `regions`, `block`, `delta` | `base.<stream>`..., `restored` |
 
 ### The two mechanisms of `certified`
 
@@ -224,13 +228,81 @@ the offsets chosen for rate alone and no tolerance: the description has no conse
 bound holds. With `offset_count` none it needs `tau` and takes the count `certified` would, so the two differ only in the
 constraint.
 
+Two parameters do not select a mechanism. `target_prediction` belongs to the projection, but giving it alone does not
+select it: with `mechanism="auto"` the offsets are taken and it has no effect. `offset_count` and `offset_choice` belong
+to the offsets: under the projection they have no effect and its header does not record them.
+
 ### Parameters of the projection
 
 The `offsets` parameter of `certified` is 1, 2, 4, 8, 16, 32 or `"auto"`; it needs a base whose class has `value_grid = True` (`Codec.value_grid`, False by default) and an explicit value above 1 on any other base raises `ValueError` naming it, `"auto"` meaning 1 there. The chosen value is recorded in the header (`codec.params.offsets`); a header without it decodes as 1, so descriptions of the release before offsets decode unchanged. The stream `offsets` holds the index of every region's grid offset and sits after `anchor` and before the base streams; with `offsets` or `anchor="means"` the base codes a float64 field, recorded in `anchor_base`. `beta="auto"` tries 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16.
 
 `encode(values, domain, eps, *, tau, ...)` requires `tau`. The header's `conservation` object records `tau`, the region kind, the
-number of regions and the weight kind. The two baselines exist only to be measured against `certified` (their rates and their
-failure on the pointwise bound are in the certified theory page).
+number of regions and the weight kind. The baselines exist only to be measured against `certified` (the rates of `lsq-projection` and
+`tightened-bound` and the failure of the former on the pointwise bound are in the certified theory page).
+
+## Two published ways to hold regional integrals
+
+`running-budget` and `restore` give the same two guarantees as `certified`: every value within `eps` and every region
+integral within `tau`, both checked by the encoder on its own decode before it returns. They are written from the papers,
+with no code of their authors; the predictor, the entropy coder and the search are ours, so their rates are not those
+of the authors' compressors. Both take `tau`, work on every domain kind and record the same `conservation` object as
+`tightened-bound`. In what follows `eps' = eps - delta - slack` and `tau_p` is `tau` less the margins for `delta` and
+the arithmetic.
+
+### `running-budget`
+
+Jiao, Di, Guo, Zhao, Tian, Tao, Liang and Cappello, PVLDB 16(4):697-710, Section 5.2 and Algorithm 1,
+doi:10.14778/3574245.3574255. Values are visited in C order on grids and along `point_order(domain)` on meshes and point
+clouds, and predicted by the first-order Lorenzo predictor of the values already decoded (zero outside the domain). With
+`e_k` the sum of `w (v - u)` over the values of region k already visited, the bound of a value is
+`b = (tau_p - |e_k|) / (remaining weight of k, this value included)`, cut to `eps'` and rounded down to a level
+`eps' level_base**-m`. The integer `m` goes to the stream `levels`, `q = rint((u - p) / (2 b))` to the stream `residual`
+(both `ans-static`), and `v = p + 2 b q`. There is no `escapes` stream.
+
+* Parameters: `level_base` = 2.0 (any number above 1; the authors use 2); `early_share` = 1.0, the rule of the paper, or
+  2.0, which doubles `b` while more than half of the region's weight remains (the rule of the authors' plain-average
+  class). `base` is not used: a base other than the default is refused.
+* Why both hold: `|v - u| <= b <= eps'`; and `|e_k| <= tau_p` stays true from one value to the next, because a value of
+  weight `w` adds at most `w b` and `w` is at most the remaining weight.
+
+What differs from the paper:
+
+* The accumulated error enters by its absolute value. The printed formula is signed, and with a signed error a region can
+  end at three times its tolerance.
+* Weights: the paper states unit weights; here the error is the weighted sum and the count of remaining values is the
+  remaining weight. A region is a block of the domain (or a leaf, or a given label), not a block of the compressor.
+* The bound of a value that the budget drives below the arithmetic slack is that slack, which the margin of `tau_p`
+  absorbs; no value is stored losslessly.
+* With `early_share` 2.0 the bound is doubled only for a value that weighs less than half of what remains. The authors'
+  class doubles also when two values or one are left, where the budget would be spent or exceeded.
+* The interpolation predictor of the authors' compressor, their entropy coder and their sampling search of the global
+  bound are not used.
+
+The defaults are the paper's rule and are not the cheapest setting on every field: compare `early_share` 2.0 and a
+smaller `level_base` on yours.
+
+### `restore`
+
+Where the running budget bounds each value as it goes, this one checks afterwards: QPET,
+arXiv:2412.02799, PVLDB 18(8):2440-2453, Section 5.4 and Algorithm 4, doi:10.14778/3742728.3742739. The base codec runs
+at `eps_b`; then in every region whose integral is out of `tau_p` the source values are stored exactly, one by one, those
+that contribute most to the excess first, until it is inside. The values go to the stream `restored`, with the layout of
+the escape coder (delta-coded indices, then the raw source values).
+
+* Parameters: `base` (default `lorenzo`) and `base_params`; `tighten`: `"auto"` (default) tries `eps_b = eps' / 2**g`
+  for g = 0 to 7 and keeps the fewest payload bits, a tie keeping the smaller g; an integer g (0 to 52) fixes it. The
+  header records g. A value the base already holds exactly, an escape among them, is never stored again.
+
+What differs from the paper:
+
+* QPET derives per-value bounds from the tolerance, among them a statistical bound for regions (Theorem 5.4) that it
+  states is not strict, and tunes a global bound by sampling. Neither is used: the base runs at one bound,
+  `eps' / 2**g`, chosen by encoding.
+* The values of a region are stored in the order of their contribution to the excess, not in the order of their index.
+* The predictor, the entropy coder and the search are ours.
+
+The rate of `restore` depends strongly on where the values fall on the base's quantizer grid: a small change of
+`eps_b` can move it by tens of percent, and the 2**-g steps do not explore that.
 
 ## Writing a codec
 
