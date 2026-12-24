@@ -109,6 +109,8 @@ table from its symbols, price every node under every class, prune the tree botto
 under its cheapest class plus the bits of naming that class, and every node above the finest level one bit for its flag),
 re-estimate the class frequencies, and stop when no cell changes its class. The candidate with the fewest real bytes is
 written. The costs are fixed-point integers, so the encoder is deterministic.
+`teselado.residual_coding.class_map(data, layout)` reads from a payload alone, without decoding its symbols, which symbols
+it codes, how many classes it has and the box and class of every leaf.
 
 The ideas are known and credited: choosing a predictor or table class per quadtree leaf on coded bits, with alternating
 re-fitting, is in Matsuda's minimum rate predictors for lossless images
@@ -119,7 +121,8 @@ fields (doi:10.1109/IPDPS57955.2024.00044); differences of a learned model's res
 
 Under `"adaptive"` the tessellation optimizes every tree it tries twice, its node costs priced on the codes and on their
 differences, and keeps the description with the fewest payload bits (a tie keeps the pruned tree priced on codes, then the
-pruned one priced on differences, then the smaller patch). The network runs once per tree. The description is therefore
+pruned one priced on differences, then the smaller patch). The network pass that gathers a tree's node data runs once for
+both; the final prediction and the decode check run for each tessellation chosen. The description is therefore
 never larger than the plain one of the same field, at the cost of more encoding time. The `estimate_by_stream` of a record
 remains an estimate under one table per stream. The offsets of `certified` are priced on the differences when the base is
 adaptive.
