@@ -20,6 +20,7 @@ from teselado.description import DescriptionError, StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
 from teselado.quantize import dequantize, dual_quantize
+from teselado.residual_coding import decode_codes, encode_codes
 
 
 # residual ---------------------------------------------------------------------------------------------------------
@@ -32,18 +33,21 @@ def residual_codes(u, p, eps: float) -> np.ndarray:
     return dual_quantize(a - b, eps).reshape(-1)
 
 
-def code_residual(u, p, eps: float) -> list[StreamSpec]:
-    """The ``residual`` stream of the dual-quantized difference ``u - p`` (any shape, coded in C order)."""
+def code_residual(u, p, eps: float, layout=None, mode: str = "plain") -> list[StreamSpec]:
+    """The ``residual`` stream of the dual-quantized difference ``u - p`` (any shape, its codes in C order). ``layout``
+    is the domain's scan layout (:func:`teselado.residual_coding.scan_layout`; None: one axis), ``mode`` the codec's
+    ``residual_coding``."""
     codes = residual_codes(u, p, eps)
-    return [StreamSpec("residual", "residual", "ans-static", int(codes.size), encode_ints(codes))]
+    coder, data = encode_codes(codes, layout or ((codes.size,), None), differences=False, mode=mode)
+    return [StreamSpec("residual", "residual", coder, int(codes.size), data)]
 
 
-def decode_residual(p, streams: dict[str, bytes], eps: float) -> np.ndarray:
+def decode_residual(p, streams: dict[str, bytes], eps: float, layout=None) -> np.ndarray:
     """``p + dequantize(codes)`` in float64, the codes read from ``streams["residual"]``."""
     if "residual" not in streams:
         raise ValueError("the residual stream is missing")
     base = np.asarray(p, dtype=np.float64)
-    codes = decode_ints(streams["residual"], base.size).reshape(base.shape)
+    codes = decode_codes(streams["residual"], layout or ((base.size,), None), differences=False).reshape(base.shape)
     return base + dequantize(codes, eps)
 
 

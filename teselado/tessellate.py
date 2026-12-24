@@ -475,7 +475,8 @@ def leaf_costs(
 
 def estimate_by_stream(data: NodeData, models: Models, leaves, levels) -> dict[str, float]:
     """The model's estimate of each stream of a tessellation: the sum of the terms of its leaves (``tree`` is the number
-    of flags visited)."""
+    of flags visited). Every stream is priced under one static table: a residual coded by differences is priced on the
+    differenced codes the data holds, and one coded in entropy classes is not modelled here."""
     leaves = np.asarray(leaves, dtype=np.int64)
     levels = np.asarray(levels, dtype=np.int64)
     out = {k: 0.0 for k in ("levels", "means", "gains", "bounds", "symbols", "residual")}

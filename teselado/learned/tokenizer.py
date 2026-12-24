@@ -27,6 +27,7 @@ from teselado.learned.nets import (
     scale_in,
     scale_out,
 )
+from teselado.residual_coding import pop_mode, scan_layout
 
 CROP = 64
 
@@ -60,7 +61,7 @@ class _GridTokenizer(LearnedCodec):
         width = check_patch_param(params, "width", 64, 8, 256)
         if width % 8:
             raise ValueError(f"width must be a multiple of 8 (GroupNorm groups), got {width}")
-        out: dict[str, Any] = {"downsample": int(f), "width": width, **cls._extra_params(params)}
+        out: dict[str, Any] = {"downsample": int(f), "width": width, **cls._extra_params(params), **pop_mode(params)}
         if params:
             raise ValueError(f"unknown {cls.id} parameters {sorted(params)}")
         if sha is not None:
@@ -131,7 +132,7 @@ class _GridTokenizer(LearnedCodec):
             for q, name in enumerate(self.stream_names)
         ]
         pred = self._predict(idx, domain, module, self.n_quantizers)
-        return specs + code_residual(u, pred, eps)
+        return specs + code_residual(u, pred, eps, scan_layout(domain), self.residual_mode)
 
     def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         module = self._need_module(domain, params)
@@ -139,7 +140,8 @@ class _GridTokenizer(LearnedCodec):
         return self._predict(idx, domain, module, self.n_quantizers)
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
-        return decode_residual(self._prediction(streams, domain, eps, params), streams, eps).astype(dtype)
+        pred = self._prediction(streams, domain, eps, params)
+        return decode_residual(pred, streams, eps, scan_layout(domain)).astype(dtype)
 
     # training -----------------------------------------------------------------------------------------------------
     def _prepare(self, fields, domain, lo, hi, val_domains=None):

@@ -239,6 +239,7 @@ SEEDS = (20, 21, 22) if os.environ.get("TESELADO_SLOW_TESTS") else (20,)  # thre
 
 def test_pruning_minimizes_coded_bits():
     codec, dom = trained_wide()
+    codec = codec.variant(residual_coding="plain")  # the pruning estimate models one table over the codes
     ratios = []
     for seed in SEEDS:
         x = uneven_field(seed)
@@ -272,7 +273,7 @@ def test_residual_codes_match_code_residual():
         residual_codes(u, p[:3], 0.1)
     codec, dom, _ = trained_tess()
     x = field_on(dom, seed=48)
-    desc = codec.encode(x, dom, eps_of(x, 0.01))
+    desc = codec.variant(residual_coding="plain").encode(x, dom, eps_of(x, 0.01))
     res = decode_ints(desc.stream("residual"), x.size)
     assert res.size == x.size
 
@@ -363,6 +364,7 @@ def test_recovery_inputs_of_a_tesela_description():
 # inspection and the record --------------------------------------------------------------------------------------------
 def test_inspect_and_record():
     codec, dom, _ = trained_tess()
+    codec = codec.variant(residual_coding="plain")
     x = field_on(dom, seed=49, stress=True)
     eps = eps_of(x, 0.004)
     desc, record = codec.encode_with_record(x, dom, eps)

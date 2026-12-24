@@ -99,6 +99,9 @@ class LearnedCodec(TrainableMixin, Codec):
     default_batch: ClassVar[int] = 16
     # True when the training hooks take one domain per field (a list of domains in the ``domain`` argument)
     multi_domain: ClassVar[bool] = False
+    # :meth:`variant`: the parameters it does not copy, and whether it refuses a change of architecture
+    _VARIANT_DROP: ClassVar[tuple[str, ...]] = ()
+    _VARIANT_SAME_ARCH: ClassVar[bool] = True
 
     def __init__(self, **params: Any) -> None:
         self._module: torch.nn.Module | None = None
@@ -109,8 +112,26 @@ class LearnedCodec(TrainableMixin, Codec):
 
     # parameters ---------------------------------------------------------------------------------------------------
     def arch_params(self) -> dict[str, Any]:
-        """The architecture parameters (everything in ``params`` but the state hash)."""
-        return {k: v for k, v in self._params.items() if k != "state_sha256"}
+        """The architecture parameters: everything in ``params`` but the state hash and ``residual_coding``, which is
+        an encode-time choice and no part of the state."""
+        return {k: v for k, v in self._params.items() if k not in ("state_sha256", "residual_coding")}
+
+    def variant(self, **changes: Any) -> "LearnedCodec":
+        """A codec with other encode-time parameters over the same state (``residual_coding``); ValueError for a change
+        of an architecture parameter."""
+        params = {k: v for k, v in self._params.items() if k not in ("state_sha256", *self._VARIANT_DROP)}
+        params.update(changes)
+        new = type(self)(**params)
+        if self._VARIANT_SAME_ARCH:
+            mine, theirs = self.arch_params(), new.arch_params()
+            moved = sorted(k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k))
+            if moved:
+                raise ValueError(f"a variant cannot change the architecture parameters {moved} of the state")
+        if self._state is not None:
+            new._module, new._lo, new._hi = self._module, self._lo, self._hi
+            new._set_state(self._meta, self._state)
+            new.training_record = self.training_record
+        return new
 
     def _build_module(self) -> torch.nn.Module:
         raise NotImplementedError

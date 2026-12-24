@@ -24,7 +24,8 @@ EPS = (1e-2, 1e-3)
 
 def _codec(**params) -> TessellationCodec:
     """The untrained fixture codec of the product's gate."""
-    return TessellationCodec(n_quantizers=3, **params).init_untrained(-1.0, 1.0, seed=3)
+    # plain residual: these tests are about the guard over one pricing (test_tessellation_residual.py has both)
+    return TessellationCodec(n_quantizers=3, residual_coding="plain", **params).init_untrained(-1.0, 1.0, seed=3)
 
 
 def _grid() -> tuple[np.ndarray, np.ndarray]:
