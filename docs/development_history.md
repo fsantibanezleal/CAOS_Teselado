@@ -14,6 +14,19 @@ The entries below are grouped by release, newest first, from `CHANGELOG.md`, the
 (`git log --merges`) and the texts of the pull requests. Each entry says what changed and why, and points to the page
 that holds the method.
 
+## Unreleased
+
+### Offsets, residual classes and two published baselines (contract description 1.2.0)
+
+Every region integral is held by the offset of the base codec's quantizer where the base has a residual grid, with no
+projection, targets or refinement; why: a shifted grid sweeps a region's error through the tolerance while every value
+keeps its bound, so conservation costs a small stream of indices. `offset-grid` gives the reference for that price,
+`running-budget` and `restore` the published ways to hold the same integrals. The residual of the codecs with a residual
+grid can be coded by differences or entropy classes on a pruned tree (the default of `tessellation`), since one table cannot
+follow the spread of the symbols over a field. Wrappers record the tree their base kept
+([issue 43](https://github.com/fsantibanezleal/CAOS_Teselado/issues/43)). See
+[certified_recovery_theory.md](certified_recovery_theory.md) and [tessellation_theory.md](tessellation_theory.md).
+
 ## 0.01.003 (2026-12-24)
 
 ### #31 Release 0.01.003 (merge bcdb5b7, 2026-12-24; [pull request 31](https://github.com/fsantibanezleal/CAOS_Teselado/pull/31))
@@ -55,7 +68,7 @@ grid offset with the smallest mean rounding error. `beta="auto"` widens to six s
 what `fit` trains. Why: the rounding errors of a smooth field are spatially correlated, so most regions needed refinement
 ([issue 22](https://github.com/fsantibanezleal/CAOS_Teselado/issues/22)). On 12 held-out turbulent radiative layer fields the rate over Lorenzo at eps 1e-2, 1e-3 and 1e-4
 of the range is 1.073, 1.044 and 1.027 (1.480, 1.184 and 1.094 with 0.01.001 on the same fields), worst error 0.9984 eps and
-worst integral error 0.9889 tau. See [certified_recovery_theory.md](certified_recovery_theory.md), section 5.1.
+worst integral error 0.9889 tau. See [certified_recovery_theory.md](certified_recovery_theory.md), section 6.5.
 
 ## 0.01.001 (2026-12-22)
 
@@ -139,7 +152,7 @@ the authors with release 0.01.000 on 36 held-out fields), because Lorenzo's froz
 integral off by about 49 tolerances. With the anchor six fields measured 1.419, 1.189 and 1.080 against 2.438, 1.477 and
 1.338 without it ([pull request 6](https://github.com/fsantibanezleal/CAOS_Teselado/pull/6)). A spec test that asked for a ratio of
 0.6 on a synthetic field measured 0.688 and was kept as a strict expected failure, then replaced by a test at the measured
-threshold (673db63). See [certified_recovery_theory.md](certified_recovery_theory.md) section 5.
+threshold (673db63). See [certified_recovery_theory.md](certified_recovery_theory.md) section 6.4.
 
 ### #5 Learned tokenizers (merge 9fdcfe8, 2026-12-18; commits 86be199, 0c8ddea, e648a67)
 
