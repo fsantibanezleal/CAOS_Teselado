@@ -169,7 +169,7 @@ def test_headers_validate_against_the_schema():
         if getattr(codec, "trainable", False):
             continue  # needs a fitted state; tests/codecs/test_headers.py covers the trainable codecs
         for dom, x in cases:
-            kw = {"tau": 0.5} if codec.supports_conservation else {}  # conserving codecs need a tolerance
+            kw = {"tau": 0.5} if codec.supports_conservation or codec_id == "offset-grid" else {}  # these need a tolerance
             try:
                 desc = codec.encode(x, dom, 1e-2, eps_rel=1e-3, value_range=(float(x.min()), float(x.max())), **kw)
             except NotApplicableError:
