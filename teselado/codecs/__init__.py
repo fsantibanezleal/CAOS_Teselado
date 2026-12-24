@@ -1,5 +1,5 @@
 """Codecs: the protocol, the registry and the built-in codecs."""
-from teselado import certify as _certify  # noqa: E402,F401  (registers certified, lsq-projection and tightened-bound)
+from teselado import certify as _certify  # noqa: E402,F401  (registers certified and the baselines)
 from teselado.codecs import external as _external  # noqa: F401  (registers zstd, sz3, zfp and sperr)
 from teselado.codecs import legendre as _legendre  # noqa: F401  (registers legendre)
 from teselado.codecs import lorenzo as _lorenzo  # noqa: F401  (registers the Lorenzo codec)

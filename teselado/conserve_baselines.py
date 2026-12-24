@@ -5,12 +5,17 @@
   restores the region integrals to tau and does not hold the pointwise bound.
 * ``tightened-bound``: the base codec at the bound ``min(eps, (tau - delta W_max) / W_max)``, so the pointwise bound
   alone implies every region integral within tau; no side streams.
+* ``running-budget`` (Jiao et al., PVLDB 16(4):697-710, Section 5.2): every value gets the bound that the remaining
+  budget of its region allows, and the level of that bound is coded.
+* ``restore`` (QPET, PVLDB 18(8):2440-2453, Section 5.4): the base codec at a finer bound, then in every region out
+  of tolerance source values are stored exactly until its integral is within it.
 * ``offset-grid``: the base codec at the certified bound with the offset of every region chosen for rate alone, so
   no tolerance on any integral is held. It differs from the offset mechanism of ``certified`` only in the constraint.
 """
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, Callable
 
 import numpy as np
 
@@ -29,10 +34,12 @@ from teselado.certify import (
     _Wrapper,
     regions_for,
 )
-from teselado.codecs.base import check_input, get, register
-from teselado.description import Description, DescriptionError, make_description
+from teselado.codecs.base import EscapeCoder, check_input, get, register
+from teselado.description import Description, DescriptionError, StreamSpec, make_description
 from teselado.domain import Domain
+from teselado.entropy import decode_ints, encode_ints
 from teselado.offsets import offset_count
+from teselado.tree import point_order
 
 
 @register
@@ -144,6 +151,353 @@ class TightenedBoundCodec(_Wrapper):
         except ValueError as exc:
             raise DescriptionError(f"cannot decode the streams: {exc}") from exc
         return np.asarray(out, dtype=dtype)
+
+
+def _verify_both(plan: _Plan, x: np.ndarray, decoded: np.ndarray, eps: float, tau: float) -> None:
+    """The encoder's check of its own decode: the bound at every value and every region integral within tau."""
+    y = decoded.reshape(-1).astype(np.float64)
+    xf = x.reshape(-1).astype(np.float64)
+    err = np.abs(y - xf)
+    if not (err <= eps).all():
+        raise RuntimeError(
+            f"pointwise bound violated at value {int(np.argmax(err))}: error {err.max():.6g} > {eps:.6g}"
+        )
+    d = np.abs(np.bincount(plan.labels, weights=plan.w * (y - xf), minlength=plan.n_regions))
+    if not (d <= tau).all():
+        raise RuntimeError(f"region {int(np.argmax(d))}: integral error {d.max():.6g} above tau {tau:.6g}")
+
+
+class _Regional(_Wrapper):
+    """Shared by the two published methods: the inputs, the plan, the reduced bound and the header."""
+
+    def _prepare(self, values, domain, eps, tau, delta, value_range, labels):
+        """(source field, eps, tau, params, plan, the bound left for the reconstruction)."""
+        if tau is None:
+            raise ValueError(f"codec {self.id!r} needs tau, the tolerance on every region integral")
+        tau = _num(tau, "tau", lo=0.0, strict_lo=True)
+        x = check_input(values, domain, eps)
+        eps = float(eps)
+        vmin, vmax = float(x.min()), float(x.max())
+        params = dict(self._params)
+        span = (float(value_range[1]) - float(value_range[0])) if value_range is not None else vmax - vmin
+        if delta is None:
+            delta = params["delta"] if params["delta"] is not None else _default_delta(eps, span)
+        params["delta"] = _num(delta, "delta", lo=0.0)
+        kind = self._effective_regions(domain, params["regions"])
+        params["regions"] = kind
+        if kind == "given":
+            if labels is None:
+                raise ValueError("regions 'given' needs labels")
+            params["labels_sha256"] = _labels_sha256(labels)
+        plan = _Plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind, boxed=False)
+        eps_q = self._reduced(plan)
+        if not eps_q > 0:
+            raise ValueError(f"eps must exceed the decoder tolerance and the arithmetic guards ({eps - eps_q:.3g})")
+        return x, eps, tau, params, plan, eps_q
+
+    @staticmethod
+    def _reduced(plan: _Plan) -> float:
+        """eps' = eps less delta and the slack of the source dtype and of float arithmetic."""
+        return plan.eps - plan.delta - plan.slack_val
+
+    def _describe(self, params, domain, x, eps, tau, plan, eps_rel, value_range, streams) -> Description:
+        return make_description(
+            codec_id=self.id,
+            params=params,
+            domain=domain,
+            dtype=x.dtype.name,
+            value_min=float(x.min()),
+            value_max=float(x.max()),
+            eps=eps,
+            eps_rel=self._eps_rel(eps, eps_rel, value_range),
+            conservation={"tau": tau, "regions": plan.kind, "n_regions": plan.n_regions,
+                          "weights": _weights_kind(domain)},
+            streams=streams,
+        )
+
+    def _read(self, description: Description, domain: Domain, labels):
+        """(params, plan, eps', dtype) of a description, everything the decoder derives from the header."""
+        h = self._check_header(description, domain)
+        try:
+            params = type(self)._validate_params(dict(h["codec"]["params"]))
+        except ValueError as exc:
+            raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
+        given = self._given_labels(params, labels)
+        try:
+            if h["conservation"] is None or params["delta"] is None:
+                raise DescriptionError("the description lacks its conservation record or decoder tolerance")
+            dtype = np.dtype(h["value"]["dtype"])
+            plan = _Plan(params, domain, dtype, h["value"]["min"], h["value"]["max"], float(h["bound"]["eps"]),
+                         float(h["conservation"]["tau"]), given, params["regions"], boxed=False)
+        except DescriptionError:
+            raise
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        eps_q = self._reduced(plan)
+        if not eps_q > 0:
+            raise DescriptionError("the description leaves no bound after its decoder tolerance")
+        return params, plan, eps_q, dtype
+
+
+def _lorenzo_sweep(domain: Domain, rule: Callable[[int, float], float]) -> np.ndarray:
+    """Run the first-order Lorenzo recursion over the visit order and return the values ``rule`` reconstructed.
+
+    ``rule(i, p)`` gets the position ``i`` in visit order and the prediction ``p`` from the values already
+    reconstructed (zero outside the domain), and returns the reconstruction of that value. Grids are visited in C order
+    with the 1-D to 3-D predictor; meshes and point clouds along ``point_order(domain)`` with the 1-D one. Returns a
+    float64 array in value order.
+    """
+    grid = domain.kind in ("grid", "latlon")
+    shape = tuple(domain.shape) if grid else (domain.n_values,)
+    padded = tuple(s + 1 for s in shape)  # one layer of zeros before the first value of every axis
+    at = np.ravel_multi_index(tuple(i + 1 for i in np.indices(shape).reshape(len(shape), -1)), padded)
+    # memoryviews index like lists, at 8 bytes an entry
+    pos, y = memoryview(at), memoryview(np.zeros(int(np.prod(padded))))
+    nd = len(shape)
+    s1 = padded[-1]
+    s0 = padded[-2] * s1 if nd == 3 else s1
+    for i, j in enumerate(pos):
+        if nd == 1:
+            p = y[j - 1]
+        elif nd == 2:
+            p = y[j - 1] + y[j - s0] - y[j - s0 - 1]
+        else:
+            p = (y[j - 1] + y[j - s1] - y[j - s1 - 1] + y[j - s0] - y[j - s0 - 1] - y[j - s0 - s1]
+                 + y[j - s0 - s1 - 1])
+        y[j] = rule(i, p)
+    visited = np.asarray(y)[at]
+    if grid:
+        return visited
+    out = np.empty_like(visited)
+    out[point_order(domain)] = visited
+    return out
+
+
+@register
+class RunningBudgetCodec(_Regional):
+    """``running-budget``: the running budget of Jiao et al., PVLDB 16(4):697-710, Section 5.2 and Algorithm 1,
+    doi:10.14778/3574245.3574255.
+
+    Values are visited in order (C order on grids, ``point_order`` on meshes and clouds) and predicted by the
+    first-order Lorenzo predictor of the values already decoded. With ``k`` the region of value i, ``e_k`` the sum of
+    ``w (v - u)`` over the values of k already visited, the bound is ``b = (tau_p - |e_k|) / (remaining weight of k,
+    this value included)``; it is cut to ``eps'`` (eps less delta and the arithmetic slack) and rounded down to a level
+    ``eps' level_base**-m``, the integer m being coded. Then ``q = rint((u - p) / (2 b))`` and ``v = p + 2 b q``.
+
+    Parameters: ``level_base`` (default 2.0, above 1), ``early_share`` (1.0, the rule of the paper; 2.0 doubles b while
+    more than half of the region's weight remains, the rule of the authors' plain-average class, here only for a value
+    that weighs less than half of what remains), ``regions``, ``block``, ``delta``.
+
+    Why both hold. Pointwise: ``|v - u| <= b <= eps'``. Integrals, ``|e_k| <= tau_p`` by induction: if it holds before a
+    value of weight w in a region whose remaining weight is ``r >= w``, then after it
+    ``|e_k| <= |e_k| + w b <= |e_k| + (w / r) (tau_p - |e_k|) <= tau_p``; with the doubled bound ``w / r`` becomes
+    ``2 w / r < 1``. The absolute value is needed: the paper prints the signed ``e_k``, under which a region can end
+    well above its tolerance. With ``early_share`` 1 the bound never falls below ``tau_p / W_k``. A bound
+    that would fall under the arithmetic slack is raised to it; the margin of ``tau_p`` absorbs that, and the encoder's
+    check of its own decode covers the rest.
+
+    Streams: ``levels`` and ``residual``, both ``ans-static``.
+    """
+
+    id = "running-budget"
+
+    @classmethod
+    def _validate_own(cls, params):
+        level_base = _num(_take(params, "level_base", 2.0), "level_base", lo=1.0, strict_lo=True)
+        early = _num(_take(params, "early_share", 1.0), "early_share")
+        if early not in (1.0, 2.0):
+            raise ValueError(f"early_share must be 1.0 or 2.0, got {early}")
+        return {"level_base": level_base, "early_share": early}
+
+    @classmethod
+    def _finish_params(cls, out, base_inst):
+        if out["base"] != "lorenzo":
+            raise ValueError("running-budget has its own predictor and takes no base codec")
+
+    def encode(
+        self, values, domain: Domain, eps: float, *, tau: float | None = None, delta: float | None = None,
+        eps_rel: float | None = None, value_range: tuple[float, float] | None = None, labels=None,
+    ) -> Description:
+        x, eps, tau, params, plan, eps_q = self._prepare(values, domain, eps, tau, delta, value_range, labels)
+        n = domain.n_values
+        order = point_order(domain)
+        lab = memoryview(plan.labels[order])
+        w = memoryview(plan.w[order])
+        u = memoryview(x.reshape(-1).astype(np.float64)[order])
+        # the remaining weight of each region at every visit, summed backwards: never below the weight of the value
+        acc = [0.0] * plan.n_regions
+        left = memoryview(np.zeros(n))
+        for i in range(n - 1, -1, -1):
+            acc[lab[i]] += w[i]
+            left[i] = acc[lab[i]]
+        half = [a / 2 for a in acc]
+        base, lbase = params["level_base"], math.log(params["level_base"])
+        double = params["early_share"] == 2.0
+        floor = plan.slack_val  # a smaller bound would not survive float64; the margin of tau_p absorbs it
+        tau_p = plan.tau_p
+        e = [0.0] * plan.n_regions
+        level_array, code_array = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
+        levels, codes = memoryview(level_array), memoryview(code_array)
+
+        def rule(i: int, p: float) -> float:
+            k = lab[i]
+            rest = left[i]
+            b = (tau_p - abs(e[k])) / rest if rest > 0 else eps_q
+            if double and rest > half[k] and 2 * w[i] < rest:
+                b *= 2
+            m = 0
+            if b < eps_q:
+                b = max(b, floor)
+                if b < eps_q:
+                    m = max(math.ceil(math.log(eps_q / b) / lbase), 0)
+                    while m > 0 and eps_q * base ** -(m - 1) <= b:
+                        m -= 1
+                    while eps_q * base**-m > b:
+                        m += 1
+            bound = eps_q * base**-m
+            scaled = (u[i] - p) / (2.0 * bound) if bound > 0 else math.inf
+            if not abs(scaled) <= 2.0**52:
+                raise ValueError(
+                    f"the bound of a value is too fine for float64: level_base {base:g} is too coarse or tau too small"
+                )
+            q = round(scaled)
+            v = p + 2.0 * bound * q
+            levels[i], codes[i] = m, q
+            e[k] += w[i] * (v - u[i])
+            return v
+
+        _lorenzo_sweep(domain, rule)
+        streams = [
+            StreamSpec("levels", "side", "ans-static", n, encode_ints(level_array)),
+            StreamSpec("residual", "residual", "ans-static", n, encode_ints(code_array)),
+        ]
+        desc = self._describe(params, domain, x, eps, tau, plan, eps_rel, value_range, streams)
+        _verify_both(plan, x, self.decode(desc, domain, labels=labels), eps, tau)
+        return desc
+
+    def decode(self, description: Description, domain: Domain, *, labels=None) -> np.ndarray:
+        params, _, eps_q, dtype = self._read(description, domain, labels)
+        data = dict(description.streams)
+        if "levels" not in data or "residual" not in data:
+            raise DescriptionError("the levels and residual streams are both needed")
+        try:
+            levels = decode_ints(data["levels"], domain.n_values)
+            codes = decode_ints(data["residual"], domain.n_values)
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        if levels.min() < 0:
+            raise DescriptionError("a level is negative")
+        base = params["level_base"]
+        bounds = {int(m): eps_q * base ** -int(m) for m in np.unique(levels)}
+        if not all(b > 0 for b in bounds.values()):
+            raise DescriptionError("a level is beyond the range of float64")
+        levels, codes = memoryview(levels), memoryview(codes)
+        out = _lorenzo_sweep(domain, lambda i, p: p + 2.0 * bounds[levels[i]] * codes[i])
+        return out.astype(dtype).reshape(domain.shape if domain.shape is not None else (domain.n_values,))
+
+
+def _restored_values(x: np.ndarray, y: np.ndarray, plan: _Plan) -> np.ndarray:
+    """The ascending indices of the values to store exactly, ``x`` the source and ``y`` the base's decode (float64).
+
+    In every region whose integral error E is beyond tau_p, the values are taken by their contribution to E (largest
+    first, the lower index on a tie) until what remains is within tau_p. A value already exact contributes nothing and
+    is never taken.
+    """
+    d = plan.w * (y - x)
+    total = np.bincount(plan.labels, weights=d, minlength=plan.n_regions)
+    keep: list[np.ndarray] = []
+    for k in np.flatnonzero(np.abs(total) > plan.tau_p):
+        members = plan.order[plan.starts[k] : plan.starts[k] + plan.counts[k]]
+        members = members[d[members] != 0]
+        ranked = members[np.argsort(-np.sign(total[k]) * d[members], kind="stable")]
+        # what remains after the first m are restored, summed from the far end: exactly zero when all are
+        rest = np.append(np.cumsum(d[ranked][::-1])[::-1], 0.0)
+        m = 1 + int(np.flatnonzero(np.abs(rest[1:]) <= plan.tau_p)[0])
+        keep.append(ranked[:m])
+    return np.sort(np.concatenate(keep)) if keep else np.zeros(0, dtype=np.int64)
+
+
+@register
+class RestoreCodec(_Regional):
+    """``restore``: the validate-and-restore step of QPET, PVLDB 18(8):2440-2453, Section 5.4 and Algorithm 4,
+    doi:10.14778/3742728.3742739.
+
+    The base codec runs at ``eps_b``; then in every region whose integral is out of ``tau_p`` the source values are
+    stored one by one, those that contribute most to the excess first, until it is inside. The pointwise bound is that
+    of the base (``eps_b <= eps'``) and a stored value is exact; a region that is left alone or has been restored is
+    within tolerance, so both guarantees hold.
+
+    Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``tighten``: ``"auto"`` (default) tries
+    ``eps_b = eps' / 2**g`` for g = 0..7 and keeps the fewest payload bits, a tie keeping the smaller g; an integer g
+    (0 to 52) fixes it. The header records g. ``regions``, ``block``, ``delta``.
+
+    Streams: the base's, then ``restored`` with the layout of ``EscapeCoder`` (empty when no region is restored).
+    """
+
+    id = "restore"
+    AUTO = range(8)
+
+    @classmethod
+    def _validate_own(cls, params):
+        g = _take(params, "tighten", "auto")
+        if g != "auto":
+            g = _int(g, "tighten", 0)
+            if g > 52:
+                raise ValueError(f"tighten must be at most 52, got {g}")
+        return {"tighten": g}
+
+    def encode(
+        self, values, domain: Domain, eps: float, *, tau: float | None = None, delta: float | None = None,
+        eps_rel: float | None = None, value_range: tuple[float, float] | None = None, labels=None,
+    ) -> Description:
+        x, eps, tau, params, plan, eps_q = self._prepare(values, domain, eps, tau, delta, value_range, labels)
+        base = self._base_codec(params)
+        flat = x.reshape(-1)
+        xf = flat.astype(np.float64)
+        auto = params["tighten"] == "auto"
+        best = refused = None
+        for g in self.AUTO if auto else (params["tighten"],):
+            try:
+                base_desc = base.encode(x, domain, eps_q * 2.0**-g)
+            except ValueError as exc:
+                if not auto:
+                    raise
+                refused = exc  # a bound too fine for the base: the larger ones stand
+                continue
+            y = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+            keep = _restored_values(xf, y, plan)
+            data = EscapeCoder.encode(keep, flat[keep])
+            bits = base_desc.payload_bits + 8 * len(data)
+            if best is None or bits < best[0]:
+                best = (bits, g, base_desc, keep.size, data)
+        if best is None:
+            raise refused
+        _, g, base_desc, count, data = best
+        params["tighten"] = g
+        streams = self._join_base(base_desc) + [StreamSpec("restored", "side", "raw", int(count), data)]
+        desc = self._describe(params, domain, x, eps, tau, plan, eps_rel, value_range, streams)
+        _verify_both(plan, x, self.decode(desc, domain, labels=labels), eps, tau)
+        return desc
+
+    def decode(self, description: Description, domain: Domain, *, labels=None) -> np.ndarray:
+        params, _, eps_q, dtype = self._read(description, domain, labels)
+        data = dict(description.streams)
+        if params["tighten"] == "auto" or "restored" not in data:
+            raise DescriptionError("the description lacks its tighten exponent or its restored stream")
+        try:
+            base_desc = self._split_base(description, domain, params, eps_q * 2.0 ** -params["tighten"])
+            out = self._base_codec(params).decode(base_desc, domain)
+            idx, vals = EscapeCoder.decode(data["restored"], dtype)
+        except DescriptionError:
+            raise
+        except ValueError as exc:
+            raise DescriptionError(f"cannot decode the streams: {exc}") from exc
+        flat = np.array(out, dtype=dtype).reshape(-1)
+        if idx.size:
+            if idx[0] < 0 or idx[-1] >= flat.size or np.any(np.diff(idx) <= 0):
+                raise DescriptionError("the restored indices are not increasing indices of the domain")
+            flat[idx] = vals
+        return flat.reshape(domain.shape if domain.shape is not None else (domain.n_values,))
 
 
 @register
@@ -259,4 +613,6 @@ class OffsetGridCodec(_Wrapper):
         return st["v"].astype(dtype).reshape(domain.shape if domain.shape is not None else (domain.n_values,))
 
 
-__all__: list[Any] = ["LsqProjectionCodec", "OffsetGridCodec", "TightenedBoundCodec"]
+__all__: list[Any] = [
+    "LsqProjectionCodec", "OffsetGridCodec", "RestoreCodec", "RunningBudgetCodec", "TightenedBoundCodec",
+]
