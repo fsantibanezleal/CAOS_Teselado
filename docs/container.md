@@ -66,6 +66,19 @@ bytes):
 (The sha256 is shortened here; the values are the output of the command with version 0.1.0. A later version writes its own
 number in `engine_version`.)
 
+## Streams of the offset mechanism
+
+A `certified` (or `tesela`) description with `codec.params.mechanism = "offset"` records `mechanism`, `offset_count` (K)
+and `offset_choice`, and none of `beta`, `anchor`, `offsets`, `target_prediction`, `exact_regions` or `anchor_base`.
+Its streams are those of the base description at `eps_q` under `base.`, with `base.residual` holding the codes on the
+chosen offsets and `base.escapes` empty, then `offsets` last, unless K is 1. The base's prefixes are unchanged. An
+`offset-grid` description has the same streams and `conservation: null`, and records `offset_count`.
+
+The `offsets` stream (role `side`, `count` the number of regions R, one index in `0..K-1` per region in label order) uses
+the smaller of two coders, named by the header: `ans-static`, or `raw`, the indices at `ceil(log2 K)` bits each, most
+significant bit first, padded with zeros to a whole byte. A decoder refuses an index outside `0..K-1`, a wrong length
+and nonzero padding bits.
+
 ## Stream coders
 
 * **`ans-static`**: integers coded with a static-model asymmetric numeral system (reference 20) through `constriction`
@@ -75,7 +88,8 @@ number in `engine_version`.)
   refuses a table that is not strictly increasing, counts that do not sum to the expected count, a word count that is not a
   multiple of four, and words left over after decoding. Measured: the payload is within 1 percent plus 64 bytes of the
   empirical entropy (asserted by `tests/core/test_entropy.py`).
-* **`raw`**: little-endian fixed-width values (the `escapes` stream and the `tree` flag bits).
+* **`raw`**: little-endian fixed-width values (the `escapes` stream and the `tree` flag bits), or the packed indices of
+  the `offsets` stream above.
 * **`zstd`**: a zstandard frame (the `lossless` stream of the `zstd` codec).
 * **`external`**: the bytes of another compressor (SZ3, ZFP, SPERR).
 

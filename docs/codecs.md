@@ -5,7 +5,7 @@ error-bounded: `encode(values, domain, eps)` returns a [`Description`](container
 source at every value, because the base class decodes the streams in the same process and stores any value still outside
 `eps` exactly in the `escapes` stream. The conserving codecs also take `tau`.
 
-`available()` after `import teselado.codecs` and `import teselado.learned` lists exactly the 18 ids of the tables below.
+`available()` after `import teselado.codecs` and `import teselado.learned` lists exactly the 19 ids of the tables below.
 
 | Id | Family | Extra | Domains | Bit-exact decode |
 |---|---|---|---|---|
@@ -27,6 +27,7 @@ source at every value, because the base class decodes the streams in the same pr
 | `tesela` | Conserving wrapper on `tessellation` | `learned` | any 2D domain | no |
 | `lsq-projection` | Constraint baseline | none | all | via base |
 | `tightened-bound` | Constraint baseline | none | all | via base |
+| `offset-grid` | Offsets chosen for rate (no tolerance) | as the base | where the base has a residual grid | via base |
 
 A codec outside its domains raises `NotApplicableError` with the reason. "Bit exact" means `bit_exact_decode = True` on the
 class: the decode uses integer arithmetic only. A learned codec decodes identically on the machine and library versions
@@ -47,7 +48,12 @@ Meshes and point clouds are scanned in `point_order(domain)` (Morton order) and 
 sum along each axis. Reference 1 of [references.md](references.md).
 
 * Parameters: `order` = 1 (the only value).
-* `value_grid = True`: every value it does not escape decodes to exactly $2\varepsilon\operatorname{rint}(x / 2\varepsilon)$, which is what lets the `certified` codec shift its grid per region (`offsets`).
+* `value_grid = True`: every value it does not escape decodes to exactly $2\varepsilon\operatorname{rint}(x / 2\varepsilon)$, which is what lets the projection of `certified` shift its grid per region (`offsets`).
+* `residual_grid = True` (also `legendre`, `patch-pca`, `shape-gain-vq`, `vqvae`, `fsq`, `rfsq`, `set-field` and
+  `tessellation`): every value it does not escape decodes to `cast(p + 2 eps q)`, `p` a prediction rebuilt without the
+  codes `q`. `residual_parts(description, domain)` returns `(p, q)`, `residual_stream(q, domain)` the `residual` stream
+  of given codes and `residual_layout(domain)` what the entropy coder sees (`None`: the codes; here the differences
+  along every axis). The external codecs and the wrappers have no residual grid and raise `ValueError`.
 * Streams: `residual` (role residual, coder ans-static), `escapes`.
 * Guarantee: $|x - \hat x| \le \varepsilon$, verified by the base class; with $\varepsilon$ below one ulp of the source dtype the
   values that cannot be represented go to the escapes.
@@ -188,10 +194,35 @@ Notes on the learned codecs:
 
 | Id | What it does | Parameters (defaults) | Streams |
 |---|---|---|---|
-| `certified` | Any base codec plus the box-constrained projection onto the quantized region integrals; [theory](certified_recovery_theory.md) | `base` `lorenzo`, `base_params`, `beta` `"auto"` (0.02 to 0.16, six values), `anchor` `"auto"`, `offsets` `"auto"` (1, 2, 4, 8, 16, 32; more than 1 only on a base with `value_grid`), `regions` `blocks`, `block` 16, `functionals` 1, `target_prediction` (`base` for a bit-exact base, else `neighbors`), `delta` (`min(1e-6 range, 1e-3 eps)`) | `anchor` (with `anchor="means"`), `offsets` (with `offsets` above 1), `base.<stream>`..., `targets`, `refine`, `refine.positions`, `refine.residual` |
+| `certified` | Any base codec plus a recovery that holds every region integral: the offset of the base's quantizer per region, or the box-constrained projection onto the quantized region integrals ([theory](certified_recovery_theory.md)) | `base` `lorenzo`, `base_params`, `beta` `"auto"` (0.02 to 0.16, six values), `anchor` `"auto"`, `offsets` `"auto"` (1, 2, 4, 8, 16, 32; more than 1 only on a base with `value_grid`), `regions` `blocks`, `block` 16, `functionals` 1, `target_prediction` (`base` for a bit-exact base, else `neighbors`), `delta` (`min(1e-6 range, 1e-3 eps)`), `mechanism` `"auto"`, `offset_count` none, `offset_choice` `"rate"` | offset mechanism: `base.<stream>`..., `offsets` (unless the count is 1). Projection: `anchor` (with `anchor="means"`), `offsets` (with `offsets` above 1), `base.<stream>`..., `targets`, `refine`, `refine.positions`, `refine.residual` |
 | `tesela` | `certified` with `tessellation` as the base; the network state lives in the base (`fit`, `init_untrained`, `load_state`, `save_state`, `with_base`) | as `certified`, `base` `tessellation`, `target_prediction` `neighbors` | as `certified`, base streams `base.tree`, ... |
 | `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $r_k/W_k$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
 | `tightened-bound` | The base codec at `min(eps, (tau - delta W_max) / W_max)`; the pointwise bound alone implies every region integral within `tau`; no side streams | `base`, `base_params`, `regions`, `block`, `delta` | `base.<stream>`... |
+
+### The two mechanisms of `certified`
+
+`mechanism` is `"auto"` (default), `"offset"` or `"projection"`, and the header records the one taken (a header without
+it is a projection, so descriptions of earlier releases decode unchanged). `"auto"` takes the projection when
+`functionals` is 3, when the base has no residual grid, when the offset count exceeds 4096, or when `beta`, `anchor` or
+`offsets` is given a value other than `"auto"`; the offsets otherwise. `"offset"` asked where it cannot run raises
+`ValueError` saying why.
+
+With the offsets the base runs at `eps_q = eps - delta - slack` and every region takes one of `K` offsets
+`(j - floor(K/2)) 2 eps_q / K` of its quantizer: `q = rint((u - p - o) / (2 eps_q))` and the decoder computes
+`p + (2 eps_q q + o)`. With `K = floor(eps_q W_max / tau') + 1` some offset keeps each region integral within `tau'`
+(`tau` less the margins for `delta` and the arithmetic); the statement and its proof are in the docstring of
+`teselado.offsets`. Nothing is projected, transmitted as a target or refined, and the pointwise bound is that of the base.
+`offset_count` replaces `K` (a smaller one that leaves a region without a conserving offset raises `ValueError` naming
+the region and the count); `offset_choice` is `"rate"` (the conserving offset that codes cheapest) or
+`"smallest-error"` (the one with the smallest region error). Both are encoder decisions: the decoder reads only `K` and
+the indices.
+
+`offset-grid` (parameters `base`, `base_params`, `regions`, `block`, `delta`, `offset_count`) codes the same way with
+the offsets chosen for rate alone and no tolerance: the description has no conservation record and only the pointwise
+bound holds. With `offset_count` none it needs `tau` and takes the count `certified` would, so the two differ only in the
+constraint.
+
+### Parameters of the projection
 
 The `offsets` parameter of `certified` is 1, 2, 4, 8, 16, 32 or `"auto"`; it needs a base whose class has `value_grid = True` (`Codec.value_grid`, False by default) and an explicit value above 1 on any other base raises `ValueError` naming it, `"auto"` meaning 1 there. The chosen value is recorded in the header (`codec.params.offsets`); a header without it decodes as 1, so descriptions of the release before offsets decode unchanged. The stream `offsets` holds the index of every region's grid offset and sits after `anchor` and before the base streams; with `offsets` or `anchor="means"` the base codes a float64 field, recorded in `anchor_base`. `beta="auto"` tries 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16.
 

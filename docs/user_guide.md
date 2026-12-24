@@ -177,19 +177,20 @@ eps = 1e-3 * float(x.max() - x.min())
 W = 16 * 16 * float(domain.weights()[0])             # the weight of a 16 x 16 region (cell volume 1)
 tau = 0.01 * eps * W
 
-codec = get("certified", base="lorenzo")              # beta "auto", anchor "auto"
+codec = get("certified", base="lorenzo")              # mechanism "auto": here the offsets of the quantizer
 d = codec.encode(x, domain, eps, tau=tau)             # verifies the bound and every integral before returning
 d = Description.from_bytes(d.to_bytes())
 y = codec.decode(d, domain)
 
 labels, n_regions = regions_for(domain, "blocks", 16)
-print("regions:", n_regions, " beta:", d.header["codec"]["params"]["beta"], " anchor:", d.header["codec"]["params"]["anchor"])
+p = d.header["codec"]["params"]
+print("regions:", n_regions, " mechanism:", p["mechanism"], " offsets per region:", p["offset_count"])
 print("max error / eps:", max_err_over_eps(x, y, eps))
 print("max integral error / tau:", integral_error_over_tau(x, y, domain.weights(), labels, n_regions, tau))
 plain = get("lorenzo").encode(x, domain, eps)
 print("bits per value: certified", round(d.bpv, 3), " plain lorenzo", round(plain.bpv, 3))
 
-r = recovery_inputs(d, domain)                        # what a browser decoder needs to redo the projection
+r = recovery_inputs(d, domain)                        # what a browser decoder needs to redo the recovery
 print(sorted(r)[:6], "...")
 ```
 
@@ -215,8 +216,9 @@ for cid in ("certified", "tightened-bound", "lsq-projection"):
     print(cid, round(d.bpv, 3), "bits per value, max error / eps =", round(max_err_over_eps(x, y, eps), 3))
 ```
 
-Options of `certified`: `beta` (a number, or `"auto"`), `anchor` (`"none"`, `"means"`, `"auto"`; use `"means"` or `"auto"` on a
-field with a near-constant background), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
+Options of `certified`: `mechanism` (`"auto"`, `"offset"`, `"projection"`; see [codecs.md](codecs.md)), `offset_count`
+and `offset_choice` (the offset mechanism), and for the projection `beta` (a number, or `"auto"`), `anchor` (`"none"`, `"means"`, `"auto"`; use `"means"` or `"auto"` on a
+field with a near-constant background; giving any of `beta`, `anchor` or `offsets` selects the projection), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
 a base such as `lorenzo`), `regions` (`blocks`, `leaves`, `given` with `labels=`), `block`, `functionals`
 (1, or 3 to keep two moments as well), `base` and `base_params` (any registered codec; a base that carries a trained state
 is passed to `with_base`, as in section 6).
@@ -300,13 +302,13 @@ tau = 0.01 * eps * 8 * 8
 base = get("tessellation", width=16, siren_width=16, p_max=16, p_min=8).init_untrained(float(x.min()), float(x.max()))
 tesela = TeselaCodec.with_base(base, block=8)             # the certified codec around a trained tessellation
 d = tesela.encode(x, domain, eps, tau=tau)
-y_numpy = tesela.decode(d, domain)                        # projection in numpy (the reference)
-y_torch = tesela.decode(d, domain, backend="torch", device="cpu")   # projection in torch float64; "cuda" on a GPU
+y_numpy = tesela.decode(d, domain)                        # recovery in numpy (the reference)
+y_torch = tesela.decode(d, domain, backend="torch", device="cpu")   # the same sum in torch float64; "cuda" on a GPU
 print("numpy against torch, largest difference:", float(np.abs(y_numpy - y_torch).max()))
 print("max error / eps:", float(np.abs(y_numpy.astype("float64") - x).max() / eps))
 ```
 
-`backend="torch"` computes only the projection on the device; a missing torch extra or an unavailable CUDA device is an error,
+`backend="torch"` computes only the recovery (the offset sum, or the projection) on the device; a missing torch extra or an unavailable CUDA device is an error,
 never a silent fallback.
 
 ## Troubleshooting
