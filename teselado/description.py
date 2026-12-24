@@ -298,7 +298,11 @@ class Description:
         except json.JSONDecodeError as exc:
             raise DescriptionError(f"header is not valid JSON: {exc}") from exc
         cls.check_header(header)
-        if _canonical(header) != raw:
+        try:
+            canonical = _canonical(header)
+        except ValueError as exc:
+            raise DescriptionError(f"header holds a number that is not finite: {exc}") from exc
+        if canonical != raw:
             raise DescriptionError("header is not in canonical form (sorted keys, compact separators)")
         cls(header).check_seal()
         body = data[8 + hl :]

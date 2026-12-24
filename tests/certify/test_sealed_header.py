@@ -122,3 +122,13 @@ def test_the_offset_of_an_index_is_the_entry_of_the_table(step):
     for k in range(1, 5001):
         j = np.arange(k)
         assert np.array_equal(O.offset_of(step, k, j), O.offset_table(step, k)), k
+
+
+def test_a_number_that_overflows_to_infinity_is_a_description_error():
+    _, _, desc, _ = _case()
+    raw = desc.to_bytes()
+    length = int.from_bytes(raw[4:8], "little")
+    head = raw[8 : 8 + length].replace(b'"eps":0.01', b'"eps":1e999')
+    assert head != raw[8 : 8 + length]
+    with pytest.raises(DescriptionError):
+        Description.from_bytes(raw[:4] + len(head).to_bytes(4, "little") + head + raw[8 + length :])
