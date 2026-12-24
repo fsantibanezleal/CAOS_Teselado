@@ -262,7 +262,7 @@ for cid in ("certified", "tightened-bound", "running-budget", "restore", "lsq-pr
 
 Options of `certified`: `mechanism` (`"auto"`, `"offset"`, `"projection"`; see [codecs.md](codecs.md)), `offset_count`
 and `offset_choice` (the offset mechanism), and for the projection `beta` (a number, or `"auto"`), `anchor` (`"none"`, `"means"`, `"auto"`; use `"means"` or `"auto"` on a
-field with a near-constant background; giving any of `beta`, `anchor` or `offsets` selects the projection), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
+field with a near-constant background; giving any of `beta`, `anchor`, `offsets` or `target_prediction` selects the projection), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
 a base such as `lorenzo`), `regions` (`blocks`, `leaves`, `given` with `labels=`), `block`, `functionals`
 (1, or 3 to keep two moments as well), `base` and `base_params` (any registered codec; a base that carries a trained state
 is passed to `with_base`, as in section 6).

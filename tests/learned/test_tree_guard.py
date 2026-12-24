@@ -14,7 +14,7 @@ torch = pytest.importorskip("torch")
 
 from teselado import tessellate as T  # noqa: E402
 from teselado.certify import CertifiedCodec  # noqa: E402
-from teselado.conserve_baselines import OffsetGridCodec, RestoreCodec  # noqa: E402
+from teselado.conserve_baselines import OffsetGridCodec, RestoreCodec, TightenedBoundCodec  # noqa: E402
 from teselado.description import Description  # noqa: E402
 from teselado.domain import Domain  # noqa: E402
 from teselado.learned.tessellation import TeselaCodec, TessellationCodec  # noqa: E402
@@ -266,6 +266,7 @@ WRAPPERS = {
     "tesela": (TeselaCodec, {}),
     "offset-grid": (OffsetGridCodec, {}),
     "restore": (RestoreCodec, {}),
+    "tightened-bound": (TightenedBoundCodec, {}),
 }
 
 

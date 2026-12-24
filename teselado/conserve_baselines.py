@@ -27,6 +27,7 @@ from teselado.certify import (
     _num,
     _offset_specs,
     _offset_values,
+    _over_limit,
     _Plan,
     _slacks,
     _take,
@@ -39,7 +40,7 @@ from teselado.codecs.base import EscapeCoder, check_input, get, register
 from teselado.description import Description, DescriptionError, StreamSpec, make_description
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.offsets import offset_count
+from teselado.offsets import OFFSET_LIMIT, offset_count
 from teselado.residual_coding import header_params
 from teselado.tree import point_order
 
@@ -107,8 +108,9 @@ class TightenedBoundCodec(_Wrapper):
                 raise ValueError("regions 'given' needs labels")
             params["labels_sha256"] = _labels_sha256(labels)
         plan = _Plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind, boxed=False)
-        base = get(params["base"], **params["base_params"])
-        base_desc = base.encode(x, domain, self._bound(plan))
+        base = self._base_codec(params)
+        with recording_base(base, params):
+            base_desc = base.encode(x, domain, self._bound(plan))
         desc = make_description(
             codec_id=self.id,
             params=header_params(params),
@@ -137,7 +139,7 @@ class TightenedBoundCodec(_Wrapper):
         h = self._check_header(description, domain)
         try:
             params = type(self)._validate_params(dict(h["codec"]["params"]))
-        except ValueError as exc:
+        except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
         try:
@@ -147,7 +149,7 @@ class TightenedBoundCodec(_Wrapper):
             plan = _Plan(params, domain, dtype, h["value"]["min"], h["value"]["max"], float(h["bound"]["eps"]),
                          float(h["conservation"]["tau"]), given, params["regions"], boxed=False)
             base_desc = self._split_base(description, domain, params, self._bound(plan))
-            out = get(params["base"], **params["base_params"]).decode(base_desc, domain)
+            out = self._base_codec(params).decode(base_desc, domain)
         except DescriptionError:
             raise
         except ValueError as exc:
@@ -222,7 +224,7 @@ class _Regional(_Wrapper):
         h = self._check_header(description, domain)
         try:
             params = type(self)._validate_params(dict(h["codec"]["params"]))
-        except ValueError as exc:
+        except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
         try:
@@ -328,6 +330,8 @@ class RunningBudgetCodec(_Regional):
     def _finish_params(cls, out, base_inst):
         if out["base"] != "lorenzo":
             raise ValueError("running-budget has its own predictor and takes no base codec")
+        if header_params(out)["base_params"] != header_params({"base_params": get("lorenzo").params})["base_params"]:
+            raise ValueError("running-budget has its own predictor and takes no base_params")
 
     def encode(
         self, values, domain: Domain, eps: float, *, tau: float | None = None, delta: float | None = None,
@@ -472,8 +476,9 @@ def _restored_values(x: np.ndarray, y: np.ndarray, plan: _Plan) -> np.ndarray:
 
 @register
 class RestoreCodec(_Regional):
-    """``restore``: the validate-and-restore step of QPET, PVLDB 18(8):2440-2453, Section 5.4 and Algorithm 4,
-    doi:10.14778/3742728.3742739.
+    """``restore``: the validate-and-restore step of QPET, PVLDB 18(8):2440-2453, Section 5.4,
+    doi:10.14778/3742728.3742739 (Algorithm 4 of the paper tunes the global bound, which this codec does not do by its
+    rule but by encoding).
 
     The base codec runs at ``eps_b``; then in every region whose integral is out of ``tau_p`` the source values are
     stored one by one, those that contribute most to the excess first, until it is inside. The pointwise bound is that
@@ -605,12 +610,19 @@ class OffsetGridCodec(_Wrapper):
         lab, n_regions = regions_for(domain, kind, params["block"], labels)
         eps_q = self._eps_q(params, x.dtype, vmin, vmax, eps)
         k = params["offset_count"]
+        if k is not None and tau is not None:
+            raise ValueError("offset-grid takes tau only to set the offset count: give tau or offset_count, not both")
+        plan = None
         if k is None:
             if tau is None:
                 raise ValueError(f"codec {self.id!r} needs tau to take the offset count, or an offset_count")
             plan = _Plan(params, domain, x.dtype, vmin, vmax, eps, _num(tau, "tau", lo=0.0, strict_lo=True), labels,
                          kind)
             k = offset_count(plan.eps_q, plan.w_max, plan.tau_p)
+        if k > OFFSET_LIMIT:
+            margin = 0.0 if plan is None else (plan.delta + plan.slack_int) * plan.w_max
+            raise _over_limit(k, eps_q if plan is None else plan.eps_q, 0.0 if plan is None else plan.w_max,
+                              None if plan is None else plan.tau_p, margin, params["offset_count"], "")
         base = self._base_codec(params)
         with recording_base(base, params):
             base_desc, specs = _offset_specs(base, x, domain, eps_q, domain.weights(), lab, n_regions, k, None, "rate")
@@ -639,7 +651,7 @@ class OffsetGridCodec(_Wrapper):
         h = self._check_header(description, domain)
         try:
             params = type(self)._validate_params(dict(h["codec"]["params"]))
-        except ValueError as exc:
+        except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
         try:

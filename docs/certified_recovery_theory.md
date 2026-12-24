@@ -191,8 +191,9 @@ iterate or multiplier to agree on. `decode(..., backend="torch")` evaluates (3) 
 A codec exposes its grid with `Codec.residual_grid`: `lorenzo`, `legendre`, `patch-pca`, `shape-gain-vq`, `vqvae`, `fsq`,
 `rfsq`, `set-field` and `tessellation` (hence `tesela`). The black boxes (`zstd`, `sz3`, `zfp`, `sperr`) and
 `ae-predictor` do not, and no offset can be chosen for them. `mechanism="auto"` takes the projection for those, for three
-functionals per region, when the count $K$ exceeds 4096 and when any of `beta`, `anchor` or `offsets` of the projection is
-given; the offsets otherwise. The header records the mechanism taken, and a header without it is a projection, so
+functionals per region, when the count $K$ exceeds 4096 and when any of `beta`, `anchor`, `offsets` or
+`target_prediction` of the projection is given; the offsets otherwise, and always when `offset_count` or `offset_choice`
+is given (which is refused where the offsets cannot run). The header records the mechanism taken, and a header without it is a projection, so
 descriptions of earlier releases decode unchanged.
 
 The codec `offset-grid` is the same base with offsets chosen for rate alone and no tolerance. It isolates the price of
@@ -402,12 +403,12 @@ moments.
 |---|---|---|---|
 | `base`, `base_params` | `lorenzo`, `{"order": 1}` | both | Any registered error-bounded codec |
 | `mechanism` | `"auto"` | selects | `auto`, `offset` or `projection` (section 5). `offset` asked where it cannot run raises `ValueError` naming why |
-| `offset_count` | none: $\lfloor \varepsilon_q W_{\max}/\tau' \rfloor + 1$ | offsets | The number of offsets $K$; a smaller one that leaves a region without a conserving offset raises `ValueError`. No effect under the projection |
-| `offset_choice` | `"rate"` | offsets | `rate` or `smallest-error` (section 4.2). No effect under the projection |
+| `offset_count` | none: $\lfloor \varepsilon_q W_{\max}/\tau' \rfloor + 1$ | offsets | The number of offsets $K$, at most 65536; a smaller one that leaves a region without a conserving offset raises `ValueError`. Refused where the offsets cannot run |
+| `offset_choice` | `"rate"` | offsets | `rate` or `smallest-error` (section 4.2). Refused where the offsets cannot run |
 | `beta` | `"auto"` | projection | Share of eps given to the box. A number fixes it and, under `auto`, selects the projection. `"auto"` encodes at 0.02, 0.035, 0.05, 0.08, 0.12 and 0.16 and keeps the fewest payload bits |
 | `anchor` | `"auto"` | projection | `none`, `means` or `auto` (section 6.4); a value other than `auto` selects the projection |
 | `offsets` | `"auto"` | projection | 1, 2, 4, 8, 16, 32 or `auto` (section 6.5): grid offsets a region chooses among on a value-grid base; `auto` tries 1 and 16 there, 1 elsewhere; a value other than `auto` selects the projection |
-| `target_prediction` | `base` if the base class is `bit_exact_decode`, else `neighbors` | projection | How the target codes are predicted; given alone it does not select the projection, and has no effect under the offsets |
+| `target_prediction` | `base` if the base class is `bit_exact_decode`, else `neighbors` | projection | How the target codes are predicted; under `auto` giving it selects the projection |
 | `regions` | `blocks` | both | `blocks`, `leaves` (the same request) or `given` (caller labels, stored as `labels_sha256`) |
 | `block` | 16 | both | Cells per axis of a region block, or `block * block` points per k-d leaf |
 | `functionals` | 1 | both | 1 (the integral) or 3 (the integral and two moments); 3 selects the projection |

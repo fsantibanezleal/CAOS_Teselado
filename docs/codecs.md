@@ -251,8 +251,8 @@ Notes on the learned codecs:
 
 `mechanism` is `"auto"` (default), `"offset"` or `"projection"`, and the header records the one taken (a header without
 it is a projection, so descriptions of earlier releases decode unchanged). `"auto"` takes the projection when
-`functionals` is 3, when the base has no residual grid, when the offset count exceeds 4096, or when `beta`, `anchor` or
-`offsets` is given a value other than `"auto"`; the offsets otherwise. `"offset"` asked where it cannot run raises
+`functionals` is 3, when the base has no residual grid, when the offset count exceeds 4096, or when `beta`, `anchor`,
+`offsets` or `target_prediction` is given (see below); the offsets otherwise. `"offset"` asked where it cannot run raises
 `ValueError` saying why.
 
 With the offsets the base runs at `eps_q = eps - delta - slack` and every region takes one of `K` offsets
@@ -274,9 +274,21 @@ the offsets chosen for rate alone and no tolerance: the description has no conse
 bound holds. With `offset_count` none it needs `tau` and takes the count `certified` would, so the two differ only in the
 constraint.
 
-Two parameters do not select a mechanism. `target_prediction` belongs to the projection, but giving it alone does not
-select it: with `mechanism="auto"` the offsets are taken and it has no effect. `offset_count` and `offset_choice` belong
-to the offsets: under the projection they have no effect and its header does not record them.
+Which mechanism a parameter belongs to, and what naming it does:
+
+* `beta`, `anchor`, `offsets` (a value other than `"auto"`) and `target_prediction` belong to the projection: under
+  `"auto"` any of them selects it, `target_prediction` given alone too. `"offset"` refuses them.
+* `offset_count` and `offset_choice` belong to the offsets: under `"auto"` an explicit one selects the offsets, whatever
+  the count up to the limit. Given together with any of `beta`, `anchor`, `offsets` or `target_prediction`, with
+  `functionals=3`, over a base without a residual grid or with `mechanism="projection"`, they raise `ValueError` naming
+  them.
+* No encoder writes, and no decoder reads, more than 65536 offsets. A count above that, given or computed from `tau`,
+  raises `ValueError` with the count this `tau` needs and the smallest `tau` the limit serves; the projection serves any
+  `tau`. `"auto"` takes the projection above 4096 offsets when neither offset parameter was given.
+* `running-budget` refuses `base_params` other than those its header records, and `offset-grid` refuses `tau` together
+  with `offset_count` (it takes `tau` only to set the count).
+* Numbers (`tau`, `delta`, `beta`, `tighten`) may be any real number, a numpy scalar such as `np.float32` included; the
+  header records `float(value)`.
 
 ### Parameters of the projection
 
@@ -340,7 +352,7 @@ smaller `level_base`, on yours.
 ### `restore`
 
 Where the running budget bounds each value as it goes, this one checks afterwards: QPET,
-arXiv:2412.02799, PVLDB 18(8):2440-2453, Section 5.4 and Algorithm 4, doi:10.14778/3742728.3742739. The base codec runs
+arXiv:2412.02799, PVLDB 18(8):2440-2453, Section 5.4, doi:10.14778/3742728.3742739. The base codec runs
 at `eps_b`; then in every region whose integral is out of `tau_p` the source values are stored exactly, one by one, those
 that contribute most to the excess first, until it is inside. The values go to the stream `restored`, with the layout of
 the escape coder (delta-coded indices, then the raw source values).

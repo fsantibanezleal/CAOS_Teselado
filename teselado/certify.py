@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import numbers
 from contextlib import contextmanager
 from typing import Any, Callable
 
@@ -338,7 +339,7 @@ def _take(params: dict[str, Any], name: str, default: Any) -> Any:
 
 
 def _num(value: Any, name: str, *, lo: float | None = None, hi: float | None = None, strict_lo=False, strict_hi=False):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
         raise ValueError(f"{name} must be a finite number, got {value!r}")
     v = float(value)
     if lo is not None and (v <= lo if strict_lo else v < lo):
@@ -352,6 +353,22 @@ def _int(value: Any, name: str, lo: int) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < lo:
         raise ValueError(f"{name} must be an integer of at least {lo}, got {value!r}")
     return int(value)
+
+
+def _over_limit(k: int, eps_q: float, w_max: float, tau_p: float | None, margin: float, given: int | None,
+                way_out: str) -> ValueError:
+    """The refusal of more than ``OFFSET_LIMIT`` offsets: the count this tau needs and the smallest tau the limit
+    serves (``tau_p`` None: the caller gave no tau, only a count)."""
+    text = f"{k} offsets is above the limit of {OFFSET_LIMIT}"
+    if given is not None:
+        text = f"offset_count {given} is above the limit of {OFFSET_LIMIT}"
+    if tau_p is not None:
+        served = (eps_q * w_max / OFFSET_LIMIT * (1 + 1e-9) + margin) * (1 + 1e-12)
+        text += (
+            f"; this tau needs {offset_count(eps_q, w_max, tau_p)} offsets, and a tau of at least {served!r} is served "
+            "by the limit"
+        )
+    return ValueError(text + way_out)
 
 
 def _slacks(dtype: np.dtype, vmin: float, vmax: float, eps: float, delta: float, n_max: int) -> tuple[float, float]:
@@ -963,7 +980,7 @@ class _Conserving(_Wrapper):
             params = type(self)._validate_params(self._header_params(dict(h["codec"]["params"])))
         except DescriptionError:
             raise
-        except ValueError as exc:
+        except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
         try:
@@ -1117,10 +1134,10 @@ class CertifiedCodec(_Conserving):
             raise ValueError(f"offsets must be 'auto' or one of {OFFSET_COUNTS}, got {offsets!r}")
         mechanism = _take(params, "mechanism", "auto")
         count = _take(params, "offset_count", None)
-        choice = _take(params, "offset_choice", "rate")
+        choice = _take(params, "offset_choice", None)
         if mechanism not in MECHANISMS:
             raise ValueError(f"mechanism must be one of {MECHANISMS}, got {mechanism!r}")
-        if choice not in ("rate", "smallest-error"):
+        if choice not in (None, "rate", "smallest-error"):
             raise ValueError(f"offset_choice must be 'rate' or 'smallest-error', got {choice!r}")
         if count is not None:
             count = _int(count, "offset_count", 1)
@@ -1149,21 +1166,33 @@ class CertifiedCodec(_Conserving):
             }
         return out
 
+    def __init__(self, **params: Any) -> None:
+        names = ("offset_count", "offset_choice", "target_prediction")
+        given = frozenset(n for n in names if params.get(n) is not None)
+        super().__init__(**params)
+        self._given = given  # ``params`` holds the resolved values; which were asked for decides the mechanism
+
     @classmethod
     def _finish_params(cls, out, base_inst):
-        if out["mechanism"] == "offset":
+        named = [n for n in ("offset_count", "offset_choice") if out[n] is not None]
+        out["offset_choice"] = out["offset_choice"] or "rate"
+        if out["mechanism"] == "offset" or named:
             why = []
+            if out["mechanism"] == "projection":
+                why.append("mechanism='projection' was asked for")
             if out["functionals"] != 1:
-                why.append("it holds one functional per region, not functionals=3")
+                why.append("they hold one functional per region, not functionals=3")
             if not base_inst.residual_grid:
                 why.append(f"the base {out['base']!r} has no residual grid")
             given = [n for n in ("beta", "anchor", "offsets") if out[n] != "auto"]
             given += [n for n in ("target_prediction", "exact_regions", "anchor_base") if out.get(n) is not None]
             if given:
-                why.append(f"it takes no parameter of the projection: {', '.join(given)}")
+                why.append(f"they take no parameter of the projection: {', '.join(given)}")
             if why:
-                raise ValueError("mechanism='offset' cannot run: " + "; ".join(why))
-            return  # target_prediction belongs to the projection
+                asked = ", ".join(named) if named else "mechanism='offset'"
+                raise ValueError(f"{asked} cannot run: the offsets are not available here: " + "; ".join(why))
+            if out["mechanism"] == "offset":
+                return  # target_prediction belongs to the projection
         super()._finish_params(out, base_inst)
         if out["offsets"] not in ("auto", 1) and not base_inst.value_grid:
             raise ValueError(
@@ -1177,9 +1206,11 @@ class CertifiedCodec(_Conserving):
         the offsets are dropped from the header and None goes back to the trials."""
         if params["mechanism"] == "auto":
             params["mechanism"] = "projection"
-            if (
+            if self._given & {"offset_count", "offset_choice"}:  # checked at construction: the offsets can run
+                params["mechanism"] = "offset"
+            elif (
                 params["functionals"] == 1 and all(params[n] == "auto" for n in ("beta", "anchor", "offsets"))
-                and self._base_codec(params).residual_grid
+                and "target_prediction" not in self._given and self._base_codec(params).residual_grid
             ):
                 plan = _Plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind, beta=0.0)
                 if (params["offset_count"] or offset_count(plan.eps_q, plan.w_max, plan.tau_p)) <= MAX_OFFSETS:
@@ -1205,6 +1236,9 @@ class CertifiedCodec(_Conserving):
             return super()._encode_one(x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind)
         plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
         k = params["offset_count"] or offset_count(plan.eps_q, plan.w_max, plan.tau_p)
+        if k > OFFSET_LIMIT:
+            raise _over_limit(k, plan.eps_q, plan.w_max, plan.tau_p, (plan.delta + plan.slack_int) * plan.w_max,
+                              params["offset_count"], "; mechanism='projection' serves any tau")
         base = self._base_codec(params)
         with recording_base(base, params):
             base_desc, specs = _offset_specs(
@@ -1486,7 +1520,10 @@ def recovery_inputs(description: Description, domain: Domain, *, labels=None, co
             raise DescriptionError(
                 f"recovery inputs exist for 'certified' and 'tesela' descriptions, not {h['codec']['id']!r}"
             )
-        codec = cls(**h["codec"]["params"])
+        try:
+            codec = cls(**h["codec"]["params"])
+        except (KeyError, ValueError) as exc:
+            raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
     elif not isinstance(codec, CertifiedCodec) or h["codec"]["id"] != codec.id:
         raise DescriptionError(f"recovery inputs of a {h['codec']['id']!r} description need a codec of that id")
     st = codec._reconstruct(description, domain, labels, None)
