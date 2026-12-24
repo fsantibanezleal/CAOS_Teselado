@@ -63,7 +63,8 @@ bytes):
  "value":{"dtype":"float32","max":13.66141128540039,"min":-20.7750244140625}}
 ```
 
-(The sha256 is shortened here; the values are the output of the command, read from the artifact of 2026-12-21.)
+(The sha256 is shortened here; the values are the output of the command with version 0.1.0. A later version writes its own
+number in `engine_version`.)
 
 ## Stream coders
 
@@ -73,7 +74,7 @@ bytes):
   distinct symbol, then the compressed words as little-endian uint32 (none when only one symbol is distinct). The decoder
   refuses a table that is not strictly increasing, counts that do not sum to the expected count, a word count that is not a
   multiple of four, and words left over after decoding. Measured: the payload is within 1 percent plus 64 bytes of the
-  empirical entropy (engine-core-2026-12-18, D3).
+  empirical entropy (asserted by `tests/core/test_entropy.py`).
 * **`raw`**: little-endian fixed-width values (the `escapes` stream and the `tree` flag bits).
 * **`zstd`**: a zstandard frame (the `lossless` stream of the `zstd` codec).
 * **`external`**: the bytes of another compressor (SZ3, ZFP, SPERR).
@@ -103,8 +104,10 @@ A codec's `decode` adds: the codec id equals the header's, the domain hash equal
 re-validate from the header, and (for a trained codec) `state_sha256` equals the state in memory.
 
 Without the CRC (contract 1.0.0), 300 random single-bit flips in the streams of a 64 x 64 Lorenzo description were refused in
-283 cases and decoded silently to a wrong field in 17; with the CRC-32 per stream all 300 are refused (engine-core-2026-12-18
-and finding F15, 2026-12-18). The CRC is an integrity check against accidents, not an authentication.
+283 cases and decoded silently to a wrong field in 17; with the CRC-32 per stream all 300 are refused
+([pull request 1](https://github.com/fsantibanezleal/CAOS_Teselado/pull/1); `tests/core/test_description.py`,
+`test_every_single_bit_flip_in_the_streams_of_a_real_description_is_detected`). The CRC is an integrity check against
+accidents, not an authentication.
 
 ## Prefixes and truncation
 
@@ -143,4 +146,5 @@ except ValueError as exc:
 ```
 
 Sources: `teselado/description.py`, `teselado/schemas/description.schema.json`, `teselado/entropy.py`,
-`teselado/codecs/base.py`, engine-core-2026-12-18 and finding F15.
+`teselado/codecs/base.py`, `tests/core/test_entropy.py`, `tests/core/test_description.py` and
+[pull request 1](https://github.com/fsantibanezleal/CAOS_Teselado/pull/1).
