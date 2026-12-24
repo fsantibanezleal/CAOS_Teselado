@@ -22,6 +22,7 @@ reads only K and the indices.
 from __future__ import annotations
 
 import math
+from typing import Callable
 
 import numpy as np
 
@@ -206,7 +207,7 @@ def _price(table: np.ndarray, symbols: np.ndarray) -> np.ndarray:
 
 def choose(
     r, w, labels, n_regions: int, step: float, k: int, tau_p: float | None = None, *, layout=None,
-    choice: str = "rate",
+    choice: str = "rate", coded: Callable[[np.ndarray], int] | None = None,
 ) -> np.ndarray:
     """The offset index (int64, 0..K-1) of every region.
 
@@ -216,10 +217,15 @@ def choose(
     ``layout`` of differences, those of its successors along every axis) under the static histogram of the field's
     current symbols, plus the bits of the index under the counts of the indices of the other regions (before a region
     is decided it counts evenly over its candidates). Regions are visited in label order; the histogram is rebuilt
-    after every pass; the pass with the fewest real payload bytes is kept, after at most four. The passes are compared
-    with every region on its candidate closest to the centre K // 2 of the grid (the lowest j on a tie), whose payload
-    is measured the same way and which is kept unless a pass codes in fewer bytes: where the centre is a candidate
-    everywhere, the choice never codes more than the base at the same bound plus a constant offsets stream.
+    after every pass, at most four, and the passes are compared under one static table.
+
+    Three assignments are then measured: every region on its candidate closest to the centre K // 2 of the grid (the
+    lowest j on a tie), every region on its smallest error (only with ``tau_p``) and the best pass. ``coded(q)`` gives
+    the bytes the base would write for the codes ``q`` (value order); without it they are measured as one static table,
+    which is what a base with the plain residual coding writes. The bytes of the offsets stream are added, and the
+    smallest is kept, a tie keeping the earlier of the three. So where the centre is a candidate everywhere, the choice
+    never codes more than the base at the same bound plus a constant offsets stream, and it never codes more than
+    ``"smallest-error"``; both hold for any base with a residual grid.
 
     Raises ValueError when a region has no candidate, naming it and the number of offsets that would give it one.
     """
@@ -252,10 +258,12 @@ def choose(
         return np.zeros(n_regions, dtype=np.int64)
     if choice == "smallest-error":
         return np.argmin(np.where(ok, errors, np.inf), axis=1).astype(np.int64)
-    return _cheapest(r, labels, n_regions, step, k, ok, layout)
+    least = None if tau_p is None else np.argmin(np.where(ok, errors, np.inf), axis=1).astype(np.int64)
+    return _cheapest(r, labels, n_regions, step, k, ok, layout, least, coded)
 
 
-def _cheapest(r, labels, n_regions, step, k, ok, layout) -> np.ndarray:
+def _cheapest(r, labels, n_regions, step, k, ok, layout, least, coded) -> np.ndarray:
+    values, value_labels = r, labels  # in value order, as ``coded`` takes the codes
     shape = perm = None
     if layout is not None:
         shape, perm = layout
@@ -270,13 +278,14 @@ def _cheapest(r, labels, n_regions, step, k, ok, layout) -> np.ndarray:
     shares = ok / np.maximum(ok.sum(axis=1), 1)[:, None]
     counts = shares.sum(axis=0)
     j = np.full(n_regions, -1, dtype=np.int64)
-    def payload(chosen, codes):
-        symbols = codes if shape is None else _symbols(codes, shape)
-        return len(encode_ints(symbols)) + len(offsets_stream(chosen, k).data)
 
-    centre = np.where(ok, np.abs(np.arange(k) - k // 2), k).argmin(axis=1).astype(np.int64)
-    best = (payload(centre, np.rint((r - table[centre][labels]) / step).astype(np.int64)), centre)
-    previous = None
+    def static(codes):
+        return len(encode_ints(codes if shape is None else _symbols(codes, shape)))
+
+    def payload(chosen, codes):
+        return static(codes) + len(offsets_stream(chosen, k).data)
+
+    best = previous = None
     for _ in range(_MAX_PASSES):
         bits = _model(codes if shape is None else _symbols(codes, shape))
         changed = False
@@ -306,12 +315,20 @@ def _cheapest(r, labels, n_regions, step, k, ok, layout) -> np.ndarray:
             counts[cand[m]] += 1
         chosen = np.maximum(j, 0)
         size = payload(chosen, codes)
-        if size < best[0]:
+        if best is None or size < best[0]:
             best = (size, chosen.copy())
         if not changed or (previous is not None and previous - size < _MIN_GAIN * previous):
             break
         previous = size
-    return best[1]
+
+    def measured(chosen):
+        q = np.rint((values - table[chosen][value_labels]) / step).astype(np.int64)
+        rest = len(offsets_stream(chosen, k).data)
+        return rest + (coded(q) if coded is not None else static(q if perm is None else q[perm]))
+
+    centre = np.where(ok, np.abs(np.arange(k) - k // 2), k).argmin(axis=1).astype(np.int64)
+    kept = [centre, best[1]] if least is None else [centre, least, best[1]]
+    return min(kept, key=measured)  # the first on a tie
 
 
 # the stream -------------------------------------------------------------------------------------------------------

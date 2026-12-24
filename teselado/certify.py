@@ -526,13 +526,21 @@ def _offset_specs(base: Codec, x, domain: Domain, eps_q: float, w, labels, n_reg
     p, _ = base.residual_parts(base_desc, domain)
     r = x.reshape(-1).astype(np.float64) - p
     step = 2.0 * eps_q
-    j = choose(r, w, labels, n_regions, step, k, tau_p, layout=base.residual_layout(domain), choice=choice)
+    written: dict[bytes, StreamSpec] = {}  # the residual streams the choice measured, so the winner is coded once
+
+    def size(codes):
+        spec = written[codes.tobytes()] = base.residual_stream(codes, domain)
+        return len(spec.data)
+
+    coded = size if base.residual_mode == "adaptive" else None  # a plain base writes one static table
+    layout = base.residual_layout(domain)
+    j = choose(r, w, labels, n_regions, step, k, tau_p, layout=layout, choice=choice, coded=coded)
     q = np.rint((r - offset_of(step, k, j)[labels]) / step).astype(np.int64)
     data = dict(base_desc.streams)
     specs = []
     for e in base_desc.header["streams"]:
         if e["name"] == "residual":
-            spec = base.residual_stream(q, domain)
+            spec = written.get(q.tobytes()) or base.residual_stream(q, domain)
         elif e["name"] == "escapes":
             spec = StreamSpec("escapes", "escapes", "raw", 0, EscapeCoder.encode([], []))
         else:

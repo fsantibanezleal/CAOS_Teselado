@@ -116,6 +116,19 @@ compressor used as a black box (there is no grid to shift), or to several functi
 single number per region). We did not find the existence statement in what we searched (section 9), which is not a claim
 that nobody has stated it; the averaging step is elementary.
 
+### 3.5 What the choice among conserving offsets cannot cost
+
+Which conserving offset a region takes is the encoder's choice (section 4.2), and the choice is bounded from two sides for
+any base with a residual grid, whichever way it codes its residual:
+
+* where the zero offset conserves every region (and always without a tolerance, `offset-grid`), the payload is at most that
+  of the base at the same bound plus a constant offsets stream;
+* with a tolerance, `offset_choice="rate"` never writes more payload than `"smallest-error"`.
+
+Both follow from how the choice ends: the assignment on the candidate closest to zero, the assignment on the smallest
+errors and the best one found by the search are each measured with the coder of the base, offsets stream included, and the
+smallest is kept (`tests/certify/test_rate_choice.py`).
+
 ## 4. The offset mechanism
 
 ### 4.1 Budgets
@@ -139,11 +152,11 @@ judges it). Among the candidates `offset_choice="rate"` (the default) takes the 
 symbols that change with the region's codes (its own and, when the base codes differences, those of its successors) under
 the static histogram of the field's current symbols, plus the bits of the index under the running counts of the indices
 of the other regions. Regions are visited in order; the histogram is rebuilt after each pass; at most four passes
-run, ending early when nothing changes or the payload gains less than 5e-4 of itself. The pass with the fewest real
-payload bytes under one static table is kept, and it is compared with every region on its candidate closest to zero
-offset: where the zero offset conserves every region, the payload is never above that of the base at $\varepsilon_q$ plus a
-constant offsets stream. `offset_choice="smallest-error"` takes the candidate with the smallest $|E_k|$ instead. Both are
-encoder decisions.
+run, ending early when nothing changes or the payload gains less than 5e-4 of itself; they are compared under one static
+table. Three assignments are then measured with the coder the base writes its residual with (one static table for a plain
+base, the adaptive coder otherwise) plus the offsets stream, and the smallest is kept, a tie keeping the earlier: every
+region on its candidate closest to zero offset, every region on its smallest $|E_k|$, and the best pass (section 3.5).
+`offset_choice="smallest-error"` takes the candidate with the smallest $|E_k|$ instead. Both are encoder decisions.
 
 The codes are $q_i = \operatorname{rint}((r_i - o_{j_k})/s)$ with $k$ the region of $i$, re-coded in the base's residual stream; the
 base's escapes are empty. The indices $j_k$ travel in the stream `offsets`, the last one, as the smaller of `ans-static` and
