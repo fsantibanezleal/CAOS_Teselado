@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.01.003] - 2026-12-24
+
+Published to PyPI as `teselado` 0.1.3.
+
 ### Added
 - `teselado.training_abi.of(codec_id)`: the training fingerprint (number, release since) of one codec. It gives `(2, "0.1.3")` for `set-field` and `(TRAINING_ABI, TRAINING_ABI_SINCE)`, unchanged at `(1, "0.1.1")`, for every other id.
 
