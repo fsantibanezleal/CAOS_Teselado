@@ -35,6 +35,7 @@ class ShapeGainVqCodec(TrainableMixin, Codec):
 
     id = "shape-gain-vq"
     bit_exact_decode = False
+    residual_grid = True
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -92,6 +93,9 @@ class ShapeGainVqCodec(TrainableMixin, Codec):
         ]
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        return decode_residual(self._prediction(streams, domain, eps, params), streams, eps).astype(dtype)
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         self._need_state(domain, params)
         for name in ("symbols.mean", "symbols.gain", "symbols.index", "residual"):
             if name not in streams:
@@ -108,5 +112,4 @@ class ShapeGainVqCodec(TrainableMixin, Codec):
             raise ValueError("a shape index lies outside the codebook")
         index = np.zeros(n, dtype=np.int64)
         index[nz] = idx
-        pred = assemble_patches(mhat[:, None] + (gain_q * (eps * P))[:, None] * book[index], domain.shape, P)
-        return decode_residual(pred, streams, eps).astype(dtype)
+        return assemble_patches(mhat[:, None] + (gain_q * (eps * P))[:, None] * book[index], domain.shape, P)

@@ -24,6 +24,7 @@ class LorenzoCodec(Codec):
     id = "lorenzo"
     bit_exact_decode = True
     value_grid = True  # the reconstruction is dequantize(dual_quantize(x, eps), eps)
+    residual_grid = True  # the prediction is zero and the codes are dual_quantize(x, eps)
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -42,16 +43,25 @@ class LorenzoCodec(Codec):
         return (domain.n_values,), point_order(domain)
 
     def _encode(self, x: np.ndarray, domain: Domain, eps: float) -> list[StreamSpec]:
+        return [self.residual_stream(dual_quantize(x, eps), domain)]
+
+    def residual_stream(self, q, domain: Domain) -> StreamSpec:
         shape, perm = self._layout(domain)
-        q = dual_quantize(x, eps).reshape(-1)
+        q = np.asarray(q, dtype=np.int64).reshape(-1)
         if perm is not None:
             q = q[perm]
         r = q.reshape(shape)
         for axis in range(r.ndim):
             r = np.diff(r, axis=axis, prepend=0)
-        return [StreamSpec("residual", "residual", "ans-static", r.size, encode_ints(r.reshape(-1)))]
+        return StreamSpec("residual", "residual", "ans-static", r.size, encode_ints(r.reshape(-1)))
 
-    def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+    def residual_layout(self, domain: Domain):
+        return self._layout(domain)
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
+        return np.zeros(domain.n_values)
+
+    def _codes(self, streams, domain: Domain, eps: float) -> np.ndarray:
         if "residual" not in streams:
             raise ValueError("the residual stream is missing")
         shape, perm = self._layout(domain)
@@ -63,5 +73,10 @@ class LorenzoCodec(Codec):
             out = np.empty_like(q)
             out[perm] = q
             q = out
+        return q
+
+    def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        q = self._codes(streams, domain, eps)
         with np.errstate(over="ignore", invalid="ignore"):
-            return dequantize(q, eps).astype(dtype).reshape(domain.shape if domain.shape is not None else (-1,))
+            out = self._prediction(streams, domain, eps, params) + dequantize(q, eps)
+            return out.astype(dtype).reshape(domain.shape if domain.shape is not None else (-1,))
