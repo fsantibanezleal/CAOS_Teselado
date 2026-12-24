@@ -244,7 +244,7 @@ Notes on the learned codecs:
 | `tesela` | `certified` with `tessellation` as the base; the network state lives in the base (`fit`, `init_untrained`, `load_state`, `save_state`, `with_base`) | as `certified`, `base` `tessellation`, `target_prediction` `neighbors` | as `certified`, base streams `base.tree`, ... |
 | `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $r_k/W_k$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
 | `tightened-bound` | The base codec at `min(eps, (tau - delta W_max) / W_max)`; the pointwise bound alone implies every region integral within `tau`; no side streams | `base`, `base_params`, `regions`, `block`, `delta` | `base.<stream>`... |
-| `running-budget` | Every value gets the bound that the remaining budget of its region allows; the level of the bound is coded ([below](#running-budget)) | `level_base` 2.0, `early_share` 1.0, `regions`, `block`, `delta` | `levels`, `residual` |
+| `running-budget` | Every value gets the bound that the remaining budget of its region allows; the level of the bound is coded ([below](#running-budget)) | `level_base` 2.0, `early_share` 1.0, `tighten` `"auto"`, `regions`, `block`, `delta` | `levels`, `residual` |
 | `restore` | The base codec at a finer bound, then source values stored exactly in every region out of tolerance ([below](#restore)) | `base` `lorenzo`, `base_params`, `tighten` `"auto"`, `regions`, `block`, `delta` | `base.<stream>`..., `restored` |
 
 ### The two mechanisms of `certified`
@@ -301,15 +301,25 @@ Jiao, Di, Guo, Zhao, Tian, Tao, Liang and Cappello, PVLDB 16(4):697-710, Section
 doi:10.14778/3574245.3574255. Values are visited in C order on grids and along `point_order(domain)` on meshes and point
 clouds, and predicted by the first-order Lorenzo predictor of the values already decoded (zero outside the domain). With
 `e_k` the sum of `w (v - u)` over the values of region k already visited, the bound of a value is
-`b = (tau_p - |e_k|) / (remaining weight of k, this value included)`, cut to `eps'` and rounded down to a level
-`eps' level_base**-m`. The integer `m` goes to the stream `levels`, `q = rint((u - p) / (2 b))` to the stream `residual`
+`b = (tau_p - |e_k|) / (remaining weight of k, this value included)`, cut to the global bound `eps' / 2**g` (`tighten`,
+below) and rounded down to a level `(eps' / 2**g) level_base**-m`. The integer `m` goes to the stream `levels`, `q = rint((u - p) / (2 b))` to the stream `residual`
 (both `ans-static`), and `v = p + 2 b q`. There is no `escapes` stream.
 
 * Parameters: `level_base` = 2.0 (any number above 1; the authors use 2); `early_share` = 1.0, the rule of the paper, or
   2.0, which doubles `b` while more than half of the region's weight remains (the rule of the authors' plain-average
-  class). `base` is not used: a base other than the default is refused.
+  class). `base` is not used: a base other than the default is refused, and so are `base_params` other than the default.
+* `tighten` is the global bound, which Section 5.1 of the paper sets by halving it until the compression ratio drops, on a
+  sample. Here `"auto"` (default) encodes at g = 0, 1, ..., 8 on the whole field and keeps the fewest payload bits, a tie
+  keeping the smaller g, so the result is never larger than without the halvings; a number g (0 to 52) fixes it. The
+  header records g and the decoder starts its levels at `eps' / 2**g`. A g whose bound is at or below the arithmetic
+  floor, or too fine for float64, is skipped under `"auto"` and refused when it was asked for.
 * Why both hold: `|v - u| <= b <= eps'`; and `|e_k| <= tau_p` stays true from one value to the next, because a value of
   weight `w` adds at most `w b` and `w` is at most the remaining weight.
+* The arithmetic floor: a bound under the rounding slack of the source dtype and of float arithmetic is raised to it,
+  which the induction does not cover. When some accumulated error then ends above `tau_p`, the sweep is run again with the
+  budget `tau_p - floor W_max`: with bounds raised to the floor, `|e_k| <= budget + floor (weight visited)`, so it ends
+  within `tau_p`. When that budget is not positive, `tau` is too close to the arithmetic guards for this method and
+  `ValueError` says which `tau` would do. The decoder does not change.
 
 What differs from the paper:
 
@@ -317,15 +327,15 @@ What differs from the paper:
   end at three times its tolerance.
 * Weights: the paper states unit weights; here the error is the weighted sum and the count of remaining values is the
   remaining weight. A region is a block of the domain (or a leaf, or a given label), not a block of the compressor.
-* The bound of a value that the budget drives below the arithmetic slack is that slack, which the margin of `tau_p`
-  absorbs; no value is stored losslessly.
+* A value that the budget drives below the arithmetic floor gets that floor, as described above; no value is stored
+  losslessly.
 * With `early_share` 2.0 the bound is doubled only for a value that weighs less than half of what remains. The authors'
   class doubles also when two values or one are left, where the budget would be spent or exceeded.
-* The interpolation predictor of the authors' compressor, their entropy coder and their sampling search of the global
-  bound are not used.
+* The interpolation predictor of the authors' compressor and their entropy coder are not used. The levels are coded as
+  one sequence without context, as the authors do.
 
-The defaults are the paper's rule and are not the cheapest setting on every field: compare `early_share` 2.0 and a
-smaller `level_base` on yours.
+`early_share` 1.0 is the paper's rule, and 2.0 was cheaper on every validation field we measured; compare it, and a
+smaller `level_base`, on yours.
 
 ### `restore`
 

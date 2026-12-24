@@ -106,6 +106,10 @@ def test_float32_with_a_large_offset_and_a_tolerance_close_to_the_decoder_margin
     margin = (delta + slack_int) * 64.0
     for factor in (1.0000001, 1.01, 3.0):
         tau = margin * factor
+        if cid == "running-budget" and factor < 2:  # its bounds meet the arithmetic floor: it says which tau would do
+            with pytest.raises(ValueError, match="too close"):
+                get(cid, block=8).encode(x, dom, eps, tau=tau)
+            continue
         _, y = _roundtrip(get(cid, block=8), x, dom, eps, tau)
         assert_both(x, y, dom, eps, tau)
     with pytest.raises(ValueError, match="tau"):
@@ -215,7 +219,7 @@ def test_running_budget_is_the_rule_of_the_paper(level_base, early_share):
     dom = Domain.grid(x.shape)
     eps, delta = 1e-2, 1e-8
     tau = 0.05 * eps * 64
-    codec = get("running-budget", block=8, level_base=level_base, early_share=early_share, delta=delta)
+    codec = get("running-budget", block=8, level_base=level_base, early_share=early_share, delta=delta, tighten=0)
     desc = codec.encode(x, dom, eps, tau=tau)
     y, levels = _reference_budget(
         x, dom, eps, tau, block=8, level_base=level_base, early_share=early_share, delta=delta

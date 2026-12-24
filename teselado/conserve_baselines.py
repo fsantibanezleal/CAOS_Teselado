@@ -288,20 +288,30 @@ class RunningBudgetCodec(_Regional):
 
     Parameters: ``level_base`` (default 2.0, above 1), ``early_share`` (1.0, the rule of the paper; 2.0 doubles b while
     more than half of the region's weight remains, the rule of the authors' plain-average class, here only for a value
-    that weighs less than half of what remains), ``regions``, ``block``, ``delta``.
+    that weighs less than half of what remains), ``tighten``, ``regions``, ``block``, ``delta``.
+
+    ``tighten`` sets the global bound of Section 5.1 of the paper, as in ``restore``: every bound is cut to
+    ``eps' / 2**g`` instead of ``eps'`` and the levels count down from that. ``"auto"`` (default) encodes at
+    g = 0, 1, ..., 8 and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52) fixes it.
+    The header records g. The paper halves the global bound on a sample until the ratio drops; here the halvings are
+    tried on the whole field, so the result is never larger than without them. A g whose bound is at or below the
+    arithmetic floor, or too fine for float64, is skipped by ``"auto"`` and refused when it was asked for.
 
     Why both hold. Pointwise: ``|v - u| <= b <= eps'``. Integrals, ``|e_k| <= tau_p`` by induction: if it holds before a
     value of weight w in a region whose remaining weight is ``r >= w``, then after it
     ``|e_k| <= |e_k| + w b <= |e_k| + (w / r) (tau_p - |e_k|) <= tau_p``; with the doubled bound ``w / r`` becomes
     ``2 w / r < 1``. The absolute value is needed: the paper prints the signed ``e_k``, under which a region can end
-    well above its tolerance. With ``early_share`` 1 the bound never falls below ``tau_p / W_k``. A bound
-    that would fall under the arithmetic slack is raised to it; the margin of ``tau_p`` absorbs that, and the encoder's
-    check of its own decode covers the rest.
+    well above its tolerance. With ``early_share`` 1 the bound never falls below ``tau_p / W_k``. A bound that would
+    fall under the arithmetic floor is raised to it, which the induction does not cover. When an accumulated error then
+    ends above ``tau_p``, the sweep is run again with the budget ``tau_p - floor W_max``: with bounds raised to the
+    floor, ``|e_k| <= budget + floor (weight visited)``, so it ends within ``tau_p``. A budget that is not positive
+    raises ValueError with the tau that would do.
 
     Streams: ``levels`` and ``residual``, both ``ans-static``.
     """
 
     id = "running-budget"
+    AUTO = tuple(range(9))
 
     @classmethod
     def _validate_own(cls, params):
@@ -309,7 +319,10 @@ class RunningBudgetCodec(_Regional):
         early = _num(_take(params, "early_share", 1.0), "early_share")
         if early not in (1.0, 2.0):
             raise ValueError(f"early_share must be 1.0 or 2.0, got {early}")
-        return {"level_base": level_base, "early_share": early}
+        g = _take(params, "tighten", "auto")
+        if g != "auto":
+            g = _num(g, "tighten", lo=0.0, hi=52.0)
+        return {"level_base": level_base, "early_share": early, "tighten": g}
 
     @classmethod
     def _finish_params(cls, out, base_inst):
@@ -335,44 +348,79 @@ class RunningBudgetCodec(_Regional):
         half = [a / 2 for a in acc]
         base, lbase = params["level_base"], math.log(params["level_base"])
         double = params["early_share"] == 2.0
-        floor = plan.slack_val  # a smaller bound would not survive float64; the margin of tau_p absorbs it
-        tau_p = plan.tau_p
-        e = [0.0] * plan.n_regions
+        floor = plan.slack_val  # a smaller bound would not survive float64
         level_array, code_array = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
         levels, codes = memoryview(level_array), memoryview(code_array)
 
-        def rule(i: int, p: float) -> float:
-            k = lab[i]
-            rest = left[i]
-            b = (tau_p - abs(e[k])) / rest if rest > 0 else eps_q
-            if double and rest > half[k] and 2 * w[i] < rest:
-                b *= 2
-            m = 0
-            if b < eps_q:
-                b = max(b, floor)
-                if b < eps_q:
-                    m = max(math.ceil(math.log(eps_q / b) / lbase), 0)
-                    while m > 0 and eps_q * base ** -(m - 1) <= b:
-                        m -= 1
-                    while eps_q * base**-m > b:
-                        m += 1
-            bound = eps_q * base**-m
-            scaled = (u[i] - p) / (2.0 * bound) if bound > 0 else math.inf
-            if not abs(scaled) <= 2.0**52:
-                raise ValueError(
-                    f"the bound of a value is too fine for float64: level_base {base:g} is too coarse or tau too small"
-                )
-            q = round(scaled)
-            v = p + 2.0 * bound * q
-            levels[i], codes[i] = m, q
-            e[k] += w[i] * (v - u[i])
-            return v
+        def sweep(top: float, budget: float) -> float:
+            """One pass with the global bound ``top``: fills the levels and codes, returns the largest ``|e_k|``."""
+            e = [0.0] * plan.n_regions
 
-        _lorenzo_sweep(domain, rule)
-        streams = [
-            StreamSpec("levels", "side", "ans-static", n, encode_ints(level_array)),
-            StreamSpec("residual", "residual", "ans-static", n, encode_ints(code_array)),
-        ]
+            def rule(i: int, p: float) -> float:
+                k = lab[i]
+                rest = left[i]
+                b = (budget - abs(e[k])) / rest if rest > 0 else top
+                if double and rest > half[k] and 2 * w[i] < rest:
+                    b *= 2
+                m = 0
+                if b < top:
+                    b = max(b, floor)
+                    if b < top:
+                        m = max(math.ceil(math.log(top / b) / lbase), 0)
+                        while m > 0 and top * base ** -(m - 1) <= b:
+                            m -= 1
+                        while top * base**-m > b:
+                            m += 1
+                bound = top * base**-m
+                scaled = (u[i] - p) / (2.0 * bound) if bound > 0 else math.inf
+                if not abs(scaled) <= 2.0**52:
+                    raise ValueError(
+                        f"the bound of a value is too fine for float64: level_base {base:g} is too coarse or tau too "
+                        "small"
+                    )
+                q = round(scaled)
+                v = p + 2.0 * bound * q
+                levels[i], codes[i] = m, q
+                e[k] += w[i] * (v - u[i])
+                return v
+
+            _lorenzo_sweep(domain, rule)
+            return max(abs(a) for a in e)
+
+        auto = params["tighten"] == "auto"
+        best = refused = close = None  # ``close``: tau at the guards, the refusal that says what to change
+        for g in self.AUTO if auto else (params["tighten"],):
+            top = eps_q * 2.0**-g
+            try:
+                if not top > floor:
+                    raise ValueError(
+                        f"tighten {g:g} puts the global bound {top:.3g} at or below the arithmetic floor {floor:.3g}"
+                    )
+                if sweep(top, plan.tau_p) > plan.tau_p:
+                    budget = plan.tau_p - floor * plan.w_max
+                    if not budget > 0:
+                        need = (plan.delta + plan.slack_int + floor) * plan.w_max * (1 + 1e-6)
+                        close = ValueError(
+                            f"tau {tau:.6g} is too close to the arithmetic guards for running-budget; a tau of at "
+                            f"least {need!r} would do"
+                        )
+                        raise close
+                    sweep(top, budget)
+            except ValueError as exc:
+                if not auto:
+                    raise
+                refused = exc
+                continue
+            streams = [
+                StreamSpec("levels", "side", "ans-static", n, encode_ints(level_array)),
+                StreamSpec("residual", "residual", "ans-static", n, encode_ints(code_array)),
+            ]
+            bits = sum(len(s.data) for s in streams)
+            if best is None or bits < best[0]:
+                best = (bits, float(g), streams)
+        if best is None:
+            raise close or refused
+        _, params["tighten"], streams = best
         desc = self._describe(params, domain, x, eps, tau, plan, eps_rel, value_range, streams)
         _verify_both(plan, x, self.decode(desc, domain, labels=labels), eps, tau)
         return desc
@@ -380,6 +428,8 @@ class RunningBudgetCodec(_Regional):
     def decode(self, description: Description, domain: Domain, *, labels=None) -> np.ndarray:
         params, _, eps_q, dtype = self._read(description, domain, labels)
         data = dict(description.streams)
+        if params["tighten"] == "auto":
+            raise DescriptionError("the description lacks its tighten exponent")
         if "levels" not in data or "residual" not in data:
             raise DescriptionError("the levels and residual streams are both needed")
         try:
@@ -390,7 +440,8 @@ class RunningBudgetCodec(_Regional):
         if levels.min() < 0:
             raise DescriptionError("a level is negative")
         base = params["level_base"]
-        bounds = {int(m): eps_q * base ** -int(m) for m in np.unique(levels)}
+        top = eps_q * 2.0 ** -params["tighten"]
+        bounds = {int(m): top * base ** -int(m) for m in np.unique(levels)}
         if not all(b > 0 for b in bounds.values()):
             raise DescriptionError("a level is beyond the range of float64")
         levels, codes = memoryview(levels), memoryview(codes)
