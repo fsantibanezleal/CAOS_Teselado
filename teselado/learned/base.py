@@ -194,6 +194,12 @@ class LearnedCodec(TrainableMixin, Codec):
         """Every per-domain cache of the codec (reserved while a per-field fit runs)."""
         return [v for v in vars(self).values() if isinstance(v, DomainCache)]
 
+    def _scale_range(self, fields: list[np.ndarray], domain: Domain, lo: float, hi: float) -> tuple[float, float]:
+        """The (lo, hi) the model is trained with and stores, from the training fields, their domain (or one per field)
+        and their value range. The default keeps the range; a codec that scales by another statistic returns it as
+        a pair."""
+        return lo, hi
+
     def _prepare(self, fields: list[np.ndarray], domain: Domain, lo: float, hi: float, val_domains=None) -> Any:
         """Per-training-run context for sampling and validation (for example the tessellation). ``domain`` is a list
         with one domain per field when ``multi_domain`` is True and the fields have distinct domains;

@@ -15,7 +15,9 @@ from learned_cases import PARAMS, field_on, make_domain, train_fields  # noqa: E
 import teselado.learned as learned  # noqa: E402
 from teselado.codecs import get  # noqa: E402
 from teselado.domain import Domain  # noqa: E402
+from teselado.learned.base import LearnedCodec  # noqa: E402
 from teselado.learned.checkpoint import TRAINING_KEYS  # noqa: E402
+from teselado.learned.setfield import SetFieldCodec  # noqa: E402
 
 TINY_TESS = {"width": 32, "siren_width": 16, "p_max": 16, "p_min": 4, "l_max": 128, "l_min": 16}
 
@@ -101,10 +103,13 @@ def test_checkpoint_ignores_the_new_keys(tmp_path):
     assert not ({"curve", "train_seconds", "eval_seconds", "val_rel_l2_mean"} & set(again.training_record))
 
 
-def test_single_domain_state_unchanged():
-    """The state of a short fit with one Domain equals the hash recorded before per-field domains existed."""
+def test_single_domain_state_unchanged(monkeypatch):
+    """The state of a short fit with one Domain equals the hash recorded before per-field domains existed. That hash
+    was recorded when set-field scaled by the value range, so the fit keeps the range here (the scale of set-field is
+    tested in test_set_field_scale.py)."""
     if _platform_key() != PIN_PLATFORM:
         pytest.skip(f"the state pins were recorded on {PIN_PLATFORM}: they are platform-specific (rounding of torch)")
+    monkeypatch.setattr(SetFieldCodec, "_scale_range", LearnedCodec._scale_range)
     c = get("set-field", **PARAMS["set-field"])
     r = c.fit(train_fields(6), make_domain("grid"), steps=24, batch=8, lr=1e-3, warmup=4, seed=5, eval_every=8)
     assert c.state_sha256 == PIN_SETFIELD_GRID and r["selected_step"] == 24

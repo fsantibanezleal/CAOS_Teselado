@@ -165,6 +165,7 @@ def fit(
     for c in caches:
         c.reserve(len(held))
     try:
+        lo, hi = codec._scale_range(fields, domain, lo, hi)
         torch.manual_seed(int(seed))
         rng = np.random.default_rng(int(seed))
         module = codec._build_module()
