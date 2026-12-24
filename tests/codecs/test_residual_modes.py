@@ -137,12 +137,20 @@ def test_plain_writes_the_bytes_of_release_0_1_3(name):
 
 @pytest.mark.parametrize("name", list(P.PLAIN))
 def test_an_adaptive_codec_reads_the_descriptions_of_release_0_1_3(name):
+    """Exactly what the plain codec reads on this machine, and the pinned array on the platform that wrote it: a network
+    decodes elsewhere to the same field but for its rounding (docs/architecture.md, decoder platforms)."""
     cid, kind, params = P.PLAIN[name]
     _need(cid)
     domain = P.domain_of(kind)
-    codec = P.make(cid, {**params, "residual_coding": "adaptive"}, domain, P.state_name(name, cid))
     desc = Description.from_bytes((P.PINNED / f"{name}.tsd").read_bytes())
-    assert np.allclose(codec.decode(desc, domain), np.load(P.PINNED / f"{name}.npy"), rtol=0, atol=1e-6)
+    adaptive, plain = (
+        P.make(cid, {**params, "residual_coding": mode}, domain, P.state_name(name, cid)).decode(desc, domain)
+        for mode in ("adaptive", "plain")
+    )
+    assert np.array_equal(adaptive, plain)
+    want = np.load(P.PINNED / f"{name}.npy")
+    learned = cid in LEARNED and _platform_key() != PINNED_PLATFORM
+    assert np.abs(adaptive.astype(np.float64) - want).max() <= (1e-3 * desc.header["bound"]["eps"] if learned else 1e-6)
 
 
 # the states ---------------------------------------------------------------------------------------------------------

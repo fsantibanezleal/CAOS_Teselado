@@ -3,7 +3,8 @@
 Every reference below is a published work that a method, a coder, a network component or a measurement protocol of
 `teselado` rests on. Each entry has a short description of what the work contributes, in our words, and its identifier
 (DOI or arXiv id). Titles, authors and venues were checked against the arXiv API, Crossref and the publisher's PDF on
-2026-12-22.
+2026-12-22; entries 30 to 47 were checked against the arXiv API, Crossref, the publisher's or the author's copy and the
+project pages on 2026-12-24.
 
 The list is grouped by the part of the package it supports. The theory pages cite these entries by author and year:
 [certified recovery](certified_recovery_theory.md), [tessellation](tessellation_theory.md), [codecs](codecs.md).
@@ -51,7 +52,7 @@ The list is grouped by the part of the package it supports. The theory pages cit
 10. Jiao, Di, Guo, Zhao, Tian, Tao, Liang and Cappello (2022). *Toward Quantity-of-Interest Preserving Lossy
     Compression for Scientific Data.* PVLDB 16(4):697-710. DOI 10.14778/3574245.3574255,
     https://www.vldb.org/pvldb/vol16/p697-liang.pdf. Derives pointwise bounds from the tolerance of a quantity of
-    interest. The `tightened-bound` baseline is the simplest instance.
+    interest. The `tightened-bound` baseline is the simplest instance; `running-budget` follows its Section 5.2.
 11. Zhang and Shu (2010). *On maximum-principle-satisfying high order schemes for scalar conservation laws.* Journal of
     Computational Physics 229(9):3091-3120. DOI 10.1016/j.jcp.2009.12.030. Its scaling limiter keeps a cell average
     and brings every value within bounds, the closest published relative of keeping an integral while limiting the
@@ -121,8 +122,68 @@ The list is grouped by the part of the package it supports. The theory pages cit
 29. Wilcoxon (1945). *Individual Comparisons by Ranking Methods.* Biometrics Bulletin 1(6):80. DOI 10.2307/3001968.
     The paired signed-rank test the product uses to compare descriptions on held-out fields.
 
+## Conserving quantization and integrals
+
+30. Liu, Jiao, Zhao, Liang, Di and Cappello (2025). *QPET: A Versatile and Portable Quantity-of-Interest-Preservation
+    Framework for Error-Bounded Lossy Compression.* PVLDB 18(8):2440-2453. DOI 10.14778/3742728.3742739,
+    arXiv:2412.02799, https://arxiv.org/abs/2412.02799. Keeps point-wise and regional quantities by tightening the
+    bound and checking; the `restore` baseline follows its Section 5.4.
+31. Ainsworth, Tugluk, Whitney and Klasky (2019). *Multilevel Techniques for Compression and Reduction of Scientific
+    Data-Quantitative Control of Accuracy in Derived Quantities.* SIAM Journal on Scientific Computing
+    41(4):A2146-A2171. DOI 10.1137/18M1208885. Error control of linear quantities derived from a multilevel
+    representation.
+32. Tyree et al. (2026). *Compression Safeguards: building trust into lossy data compression.* Geoscientific Model
+    Development 19(22):11265-11335. DOI 10.5194/gmd-19-11265-2026. Corrects the output of any compressor until stated
+    safety requirements hold.
+33. Zhang, Wen and Chen (2026). *RangeRectQuant: Compressing Scientific Fields for Every Future Rectangular Sum.*
+    arXiv:2610.36873, https://arxiv.org/abs/2610.36873. Bounds the error of every rectangular sum.
+34. Chen and Wornell (2001). *Quantization Index Modulation: A Class of Provably Good Methods for Digital Watermarking
+    and Information Embedding.* IEEE Transactions on Information Theory 47(4):1423.
+    https://dsp-group.mit.edu/wp-content/uploads/2024/11/QuantizationIndexMod.pdf. A family of offset quantizers, the
+    offset carrying information.
+35. Bist (2000). *Adaptive entropy coding in adaptive quantization framework for video signal coding systems and
+    processes.* US patent 6118822, https://patents.google.com/patent/US6118822/en. A choice per block among offsets of
+    the quantizer.
+36. Cont and Heidari (2014). *Optimal rounding under integer constraints.* arXiv:1501.00014,
+    https://arxiv.org/abs/1501.00014. Rounding values so that their sum constraints are kept.
+37. Doerr, Friedrich, Klein and Osbild (2006). *Unbiased Matrix Rounding.* arXiv:cs/0604068,
+    https://arxiv.org/abs/cs/0604068. Rounding a matrix so that row and column sums are nearly kept.
+38. Cox, Fagan, Greenberg and Hemmig (1987). *Research at the Census Bureau into Disclosure Avoidance Technique for
+    Tabular Data.* U.S. Census Bureau, SRD Research Report Census/SRD/RR-87/06,
+    https://www.census.gov/content/dam/Census/library/working-papers/1987/adrm/rr87-06.pdf. Controlled rounding of
+    tables.
+39. Benedetto, Powell and Yilmaz (2006). *Sigma-Delta Quantization and Finite Frames.* IEEE Transactions on Information
+    Theory 52(5). https://personal.math.ubc.ca/~oyilmaz/preprints/ffsd_BPY1.pdf. Quantization that carries the error
+    forward so that linear reconstructions are accurate.
+40. Lipshitz, Wannamaker and Vanderkooy (1992). *Quantization and Dither: A Theoretical Survey.* Journal of the Audio
+    Engineering Society 40(5):355.
+    https://hajim.rochester.edu/ece/sites/zduan/teaching/ece472/reading/Lipshitz_1992.pdf. Offsets drawn at random
+    make the quantization error statistically well behaved.
+
+## Coding of residual symbols
+
+41. Matsuda and co-authors (2005). *Lossless Image Coding Using Minimum-Rate Predictors.* Software page, version 0.5,
+    https://www.rs.tus.ac.jp/matsuda-lab/matsuda/mrp/index.html. A class per quadtree leaf, chosen and re-fitted on
+    coded bits.
+42. Chou, Lookabaugh and Gray (1989). *Optimal pruning with applications to tree-structured source coding and
+    modeling.* IEEE Transactions on Information Theory 35(2):299-315. DOI 10.1109/18.32124. Pruning a tree under a rate.
+43. Chou, Lookabaugh and Gray (1989). *Entropy-constrained vector quantization.* IEEE Transactions on Acoustics, Speech,
+    and Signal Processing 37(1):31-42. DOI 10.1109/29.17498. Lloyd alternation under an entropy constraint.
+44. Jian, Di, Liu, Zhao, Liang, Xu et al. (2024). *CliZ: Optimizing Lossy Compression for Climate Datasets with
+    Adaptive Fine-tuned Data Prediction.* IEEE IPDPS 2024, 417-429. DOI 10.1109/IPDPS57955.2024.00044. Two Huffman
+    trees and a map of horizontal positions for climate fields.
+45. *Specification for WebP Lossless Bitstream.*
+    https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification. A tile map that picks one of
+    several prefix codes.
+46. Wu and Memon (1997). *Context-based, adaptive, lossless image coding.* IEEE Transactions on Communications
+    45(4):437-444. DOI 10.1109/26.585919. CALIC: the model of each value chosen from decoded neighbours.
+47. Zhu, Ranka and Rangarajan (2026). *Residual Modeling for High-Fidelity Learned Compression of Scientific Data.*
+    arXiv:2606.05389, https://arxiv.org/abs/2606.05389. Differences of a learned compressor's quantized residual, under
+    a block error target.
+
 ## Sources of this page
 
 The identifiers are those of the research behind the product (https://github.com/fsantibanezleal/CAOS_Tesela) on
 established codecs, learned codecs, geometry and constraints, and the executive context (2026-12-18). The bibliographic
-records were resolved against the arXiv API, Crossref and, for entry 10, the PVLDB PDF on 2026-12-22.
+records were resolved against the arXiv API, Crossref and, for entry 10, the PVLDB PDF on 2026-12-22. Entries 30 to 47 are those of the research on
+conserving quantization and on the coding of residual symbols, checked on 2026-12-24.
