@@ -93,7 +93,7 @@ class Quantizer(nn.Module):
         if kind == "vqvae":
             self.q = VectorQuantize(
                 dim=dim, codebook_size=codebook_size, decay=0.99, kmeans_init=True, kmeans_iters=10,
-                threshold_ema_dead_code=2, commitment_weight=0.25, accept_image_fmap=True,
+                dead_code_threshold_ratio=2 / codebook_size, commitment_weight=0.25, accept_image_fmap=True,
                 straight_through=True, rotation_trick=False,
             )
         elif kind == "fsq":

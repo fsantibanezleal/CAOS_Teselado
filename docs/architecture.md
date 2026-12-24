@@ -44,7 +44,7 @@ Defined in `pyproject.toml`:
 |---|---|---|
 | (none) | `numpy>=1.26`, `constriction>=0.4` | Domains, trees, quantizer, entropy coder, container, metrics, `lorenzo`, `patch-pca`, `shape-gain-vq`, `legendre`, `certified`, `lsq-projection`, `tightened-bound`, `running-budget`, `restore`, `offset-grid`, the torch-free tessellation code |
 | `codecs` | `pysz>=1.1`, `zfpy>=1.0`, `hdf5plugin>=5`, `h5py>=3.10`, `zstandard>=0.22` | `zstd`, `sz3`, `zfp`, `sperr`. A missing library raises `ImportError` naming `pip install teselado[codecs]` when the codec is constructed, not at import |
-| `learned` | `torch>=2.4`, `vector-quantize-pytorch>=1.34`, `einops>=0.8` | `vqvae`, `fsq`, `rfsq`, `ae-predictor`, `set-field`, `tessellation`, `tesela`, `fit`, checkpoints, `backend="torch"` of the certified decode |
+| `learned` | `torch>=2.4`, `vector-quantize-pytorch>=1.34.1`, `einops>=0.8` | `vqvae`, `fsq`, `rfsq`, `ae-predictor`, `set-field`, `tessellation`, `tesela`, `fit`, checkpoints, `backend="torch"` of the certified decode |
 | `dev` | `pytest`, `ruff`, `jsonschema`, `build`, `scipy` | The test suite and lint |
 
 Python 3.11 or newer: the `zfpy` binding publishes wheels from Python 3.11 only, and Python 3.10 reached its end of life in

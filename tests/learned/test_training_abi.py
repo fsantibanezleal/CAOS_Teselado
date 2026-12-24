@@ -24,11 +24,12 @@ LEARNED = Path(__file__).resolve().parents[2] / "teselado" / "learned"
 # tessellation.py: re-pinned for the record of a kept fixed tree, moved to certify.recording_base (encode-only).
 # tessellation.py, tokenizer.py: re-pinned for the sealed header (checked before a decode, rebuilt after an
 # encode); fit and the loader use neither.
+# nets.py: re-pinned for the dead-code keyword the library supports: the same reset rule, so nothing trained changes.
 PINNED = {
     "aepredictor.py": "f720ee98aa9279fd529943721ff1a50f343e18241d70357281a5fa06b4563b83",
     "base.py": "4d0b1c503a1e94263a8eee141277bce9dce16b55c681e077234f038e19a8cb85",
     "checkpoint.py": "e3da39ee6ec88f51a95f78f8170f545004be0657f153b9450d9901664679f5f1",
-    "nets.py": "2ecc94fd66f6c63cb58f55fcd4e3297212d887b71d267f3a9dba2c20387bf21a",
+    "nets.py": "f1839dfb895a127f1a7e193b66d4139fe8e7cd8bd98848e191ebf6a63a82effd",
     "project.py": "bc3947d901495138b0b939846afceff0cc4e654293a051d83380e6a4f50d6e39",
     "setfield.py": "aa6a1c9b503a53525ebe81275a63ed96c18af8ee1bb02eee3cef441ef5b8478d",
     "tessellation.py": "638396c933205f1b31435f052fdcee5b34891e05735d8f3ae41d58ade74798e1",
