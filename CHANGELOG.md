@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.01.003] - 2026-12-24
+
+Published to PyPI as `teselado` 0.1.3.
+
+### Added
+- `teselado.training_abi.of(codec_id)`: the training fingerprint (number, release since) of one codec. It gives `(2, "0.1.3")` for `set-field` and `(TRAINING_ABI, TRAINING_ABI_SINCE)`, unchanged at `(1, "0.1.1")`, for every other id.
+
+### Changed
+- `set-field` trains on the patch deviations divided by their root mean square over the training fields (s, with s = 1 when every patch is constant), no longer by the value range: `fit` stores `lo = -s`, `hi = s`. On fields whose deviations are small against their range the network stayed at the patch means. Networks, checkpoint layout and description format are unchanged: a `set-field` model trained before keeps its stored range and decodes the same bytes, but it is stale for training (`training_abi.of("set-field")`). The other learned codecs train as before.
+
 ## [0.01.002] - 2026-12-22
 
 Published to PyPI as `teselado` 0.1.2.

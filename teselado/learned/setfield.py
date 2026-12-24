@@ -6,8 +6,16 @@ coordinates are mapped to [-1, 1]^2 of the patch's bounding box. The set encoder
 coordinates concatenated with the value, a 3-layer MLP, mean pooling) gives z in R^6, quantized by FSQ to one symbol
 per patch; the decoder is a SIREN on the Fourier features of the coordinate, each layer modulated by FiLM from the
 dequantized z. The patch mean is coded apart (uniform quantization at eps, ``side`` stream) and the network models the
-deviation from it: input and output are deviations scaled by 2 / (hi - lo), the prediction is mean + output *
+deviation from it: input and output are the deviations times 2 / (hi - lo), the prediction is mean + output *
 (hi - lo) / 2. The residual against that prediction goes through the error-bounded residual step.
+
+A fit stores (lo, hi) = (-s, s), so the deviations are divided by s, their root mean square over the training fields,
+
+    s = sqrt( sum_k sum_p sum_{i in p} (x_k[i] - mean_p(x_k))^2 / N ),
+
+with k over the training fields, p over the patches of each field's own tessellation (padding excluded), mean_p the
+mean of the patch and N the number of values counted; s = 1 when every patch is constant. A state trained by an earlier
+release stores the value range of its training fields and decodes with it unchanged.
 """
 from __future__ import annotations
 
@@ -250,6 +258,22 @@ class SetFieldCodec(LearnedCodec):
         return decode_residual(pred.reshape(want), streams, eps).astype(dtype)
 
     # training -----------------------------------------------------------------------------------------------------
+    def _scale_range(self, fields, domain, lo, hi):
+        """(-s, s) with s the RMS of the patch deviations of the training fields (the module docstring), accumulated
+        in float64 one field at a time."""
+        total, count = 0.0, 0
+        for i, a in enumerate(fields):
+            tess = self._tessellation(domain if isinstance(domain, Domain) else domain[i])
+            vals = np.asarray(a, dtype=np.float64).reshape(-1)[tess.idx]
+            dev = vals - ((vals * tess.mask).sum(axis=1) / tess.counts)[:, None]
+            # a constant patch has no deviation: its computed mean can differ from the value by rounding
+            dev[((vals == vals[:, :1]) | ~tess.mask).all(axis=1)] = 0.0
+            total += float(np.square(dev[tess.mask]).sum())
+            count += int(tess.counts.sum())
+        s = math.sqrt(total / count)
+        s = s if s > 0.0 else 1.0
+        return -s, s
+
     def _prepare(self, fields, domain, lo, hi, val_domains=None):
         """One domain: its tessellation. One per field: every distinct training and validation domain's tessellation is
         built here, once, before the timed steps (``fit`` raised the cache to hold them all)."""

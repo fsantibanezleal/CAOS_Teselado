@@ -16,6 +16,7 @@ from learned_cases import PARAMS, field_on, train_fields  # noqa: E402
 from teselado.codecs import get  # noqa: E402
 from teselado.domain import Domain  # noqa: E402
 from teselado.learned import base as lbase  # noqa: E402
+from teselado.learned.setfield import SetFieldCodec  # noqa: E402
 
 TINY_TESS = {"width": 32, "siren_width": 16, "p_max": 16, "p_min": 4, "l_max": 128, "l_min": 16}
 PARAMS_OF = {"set-field": {**PARAMS["set-field"], "leaf": 32}, "tessellation": TINY_TESS}
@@ -24,7 +25,8 @@ N_TRAIN, N_VAL = 72, 8  # 80 distinct domains, more than the 64 of a default cac
 
 # the platform the state pins below were recorded on (torch rounds differently elsewhere)
 PIN_PLATFORM = ("win32", "AMD64", "2.16.0+cpu")
-# recorded on the code of develop a7bac72 (before the per-field prebuild), 2 torch threads
+# recorded on the code of develop a7bac72 (before the per-field prebuild), 2 torch threads; set-field then scaled by the
+# value range, so the pinned fits keep the range (its scale is tested in test_set_field_scale.py)
 PINS = {
     "set-field-mesh": "f0f969ed891929f8d3e06591867447fd348c37d143a7ef5467ca2bdd2d2fae46",
     "tessellation-mesh": "847417fef1d7646d522152c56c695d6be9435e91a2485f4102d833441e3c0ab6",
@@ -155,9 +157,10 @@ def _state_after(cid, per_field):
     [("set-field-mesh", "set-field", True), ("tessellation-mesh", "tessellation", True),
      ("set-field-grid", "set-field", False), ("fsq-grid", "fsq", False)],
 )
-def test_weights_unchanged_by_the_fix(pin, cid, per_field):
+def test_weights_unchanged_by_the_fix(pin, cid, per_field, monkeypatch):
     if _platform_key() != PIN_PLATFORM:
         pytest.skip(f"the state pin was recorded on {PIN_PLATFORM}: it is platform-specific (rounding of torch)")
+    monkeypatch.setattr(SetFieldCodec, "_scale_range", lbase.LearnedCodec._scale_range)
     assert _state_after(cid, per_field) == PINS[pin]
 
 
