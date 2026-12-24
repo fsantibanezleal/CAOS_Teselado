@@ -257,17 +257,14 @@
   <text x="185.0" y="532.0" font-size="14" fill="#e6edf3" text-anchor="middle" font-weight="700">offset j = 0</text>
   <line x1="83.0" y1="640.0" x2="127.0" y2="640.0" stroke="#8b949e" stroke-width="2" />
   <line x1="83.0" y1="580.0" x2="127.0" y2="580.0" stroke="#8b949e" stroke-width="2" />
-  <line x1="83.0" y1="520.0" x2="127.0" y2="520.0" stroke="#8b949e" stroke-width="2" />
   <line x1="105.0" y1="576.9" x2="105.0" y2="580.0" stroke="#f0883e" stroke-width="3" />
   <circle cx="105" cy="576.9" r="5" fill="#58a6ff"/>
   <line x1="163.0" y1="640.0" x2="207.0" y2="640.0" stroke="#8b949e" stroke-width="2" />
   <line x1="163.0" y1="580.0" x2="207.0" y2="580.0" stroke="#8b949e" stroke-width="2" />
-  <line x1="163.0" y1="520.0" x2="207.0" y2="520.0" stroke="#8b949e" stroke-width="2" />
   <line x1="185.0" y1="571.0" x2="185.0" y2="580.0" stroke="#f0883e" stroke-width="3" />
   <circle cx="185" cy="571.0" r="5" fill="#58a6ff"/>
   <line x1="243.0" y1="640.0" x2="287.0" y2="640.0" stroke="#8b949e" stroke-width="2" />
   <line x1="243.0" y1="580.0" x2="287.0" y2="580.0" stroke="#8b949e" stroke-width="2" />
-  <line x1="243.0" y1="520.0" x2="287.0" y2="520.0" stroke="#8b949e" stroke-width="2" />
   <line x1="265.0" y1="565.2" x2="265.0" y2="580.0" stroke="#f0883e" stroke-width="3" />
   <circle cx="265" cy="565.2" r="5" fill="#58a6ff"/>
   <text x="185.0" y="676.0" font-size="13" fill="#c9d1d9" text-anchor="middle">sum of the three errors: -0.45 s</text>

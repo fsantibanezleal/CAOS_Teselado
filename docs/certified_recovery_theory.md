@@ -13,7 +13,7 @@ inside a box (section 6). The module is `teselado/certify.py` with the offsets i
 ![One region: the summed error against the offset of the quantizer](svg/certified_offsets.svg)
 
 The field of the figure is a 64 x 64 crop of a turbulent radiative layer density field (The Well, Ohana et al. 2024,
-CC BY 4.0); its region, numbers and the script that computes them are described in section 2.
+CC BY 4.0); its region and its numbers are described in section 2.
 
 ## 1. The problem
 
