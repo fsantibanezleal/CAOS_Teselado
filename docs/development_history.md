@@ -1,11 +1,12 @@
 # Development history
 
-Six releases have been published, each on PyPI and archived on Zenodo under the concept DOI
+Seven releases have been published, each on PyPI and archived on Zenodo under the concept DOI
 [10.5281/zenodo.25512156](https://doi.org/10.5281/zenodo.25512156):
 
 | Release | PyPI | Date | Version DOI |
 |---|---|---|---|
-| 0.01.005 | 0.1.5 | 2026-12-25 | under the concept DOI |
+| 0.01.006 | 0.1.6 | 2026-12-25 | under the concept DOI |
+| 0.01.005 | 0.1.5 | 2026-12-25 | [10.5281/zenodo.25620149](https://doi.org/10.5281/zenodo.25620149) |
 | 0.01.004 | 0.1.4 | 2026-12-24 | [10.5281/zenodo.25617768](https://doi.org/10.5281/zenodo.25617768) |
 | 0.01.003 | 0.1.3 | 2026-12-24 | [10.5281/zenodo.25600705](https://doi.org/10.5281/zenodo.25600705) |
 | 0.01.002 | 0.1.2 | 2026-12-22 | [10.5281/zenodo.25520518](https://doi.org/10.5281/zenodo.25520518) |
@@ -15,6 +16,25 @@ Six releases have been published, each on PyPI and archived on Zenodo under the 
 The entries below are grouped by release, newest first, from `CHANGELOG.md`, the merge commits of `develop`
 (`git log --merges`) and the texts of the pull requests. Each entry says what changed and why, and points to the page
 that holds the method.
+
+## 0.01.006 (2026-12-25)
+
+### #64 Release 0.01.006: the sides SPERR reads ([pull request 64](https://github.com/fsantibanezleal/CAOS_Teselado/pull/64))
+
+PyPI 0.1.6. A review of the product's measurements found the `sperr` codec up to seven times above what SPERR writes on fields
+whose sides differ: the HDF5 filter reads the sides of a chunk fastest first and was not told that numpy gives them slowest first
+([issue 63](https://github.com/fsantibanezleal/CAOS_Teselado/issues/63)). The codec now gives the sides of the array and says so in
+the header; a header without the key is read as it was written. The same review asked in which order `sz3` and `zfp` should take
+the values of a mesh, and the answer depends on the mesh, so the order is a parameter.
+
+### #62 What the level ratio of `running-budget` costs (merge fb29e1f, 2026-12-25; commit 6ec2e23; [pull request 62](https://github.com/fsantibanezleal/CAOS_Teselado/pull/62))
+
+The page gives the cost field by field instead of one median.
+
+### #59 Formulas and figures as written (merge 4d5ecd1, 2026-12-25; commit a2f534f; [pull request 59](https://github.com/fsantibanezleal/CAOS_Teselado/pull/59))
+
+The formulas of the public pages are in the forms GitHub renders unchanged, held by a test, and the figures show the current
+recovery ([issue 58](https://github.com/fsantibanezleal/CAOS_Teselado/issues/58)).
 
 ## 0.01.005 (2026-12-25)
 

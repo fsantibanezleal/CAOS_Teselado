@@ -8,8 +8,8 @@ try:
     try:
         __version__ = _version("teselado")
     except PackageNotFoundError:  # running from a source tree that is not installed
-        __version__ = "0.1.5"
+        __version__ = "0.1.6"
 except ImportError:  # pragma: no cover
-    __version__ = "0.1.5"
+    __version__ = "0.1.6"
 
 __all__ = ["__version__"]

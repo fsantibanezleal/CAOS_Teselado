@@ -63,12 +63,18 @@ def pop_mode(params: dict, default: str = "plain") -> dict:
 # the codecs with a network (teselado.learned), named here so that reading a header needs no torch
 LEARNED_IDS = frozenset({"ae-predictor", "fsq", "rfsq", "set-field", "tessellation", "vqvae"})
 # the parameters a header leaves out at the value the releases before had, which wrote no key for it
-_UNWRITTEN = {"residual_coding": "plain", "decoder_precision": "single"}
+_UNWRITTEN = {
+    "residual_coding": "plain",
+    "decoder_precision": "single",
+    "side_order": "reversed",
+    "value_order": "morton",
+}
 
 
 def header_params(params: dict) -> dict:
     """The parameters as a header records them: ``residual_coding`` only when it is not plain, ``decoder_precision``
-    only when it is not single, and the same in the ``base_params`` of a wrapper."""
+    only when it is not single, ``side_order`` only when it is not reversed, ``value_order`` only when it is not
+    morton, and the same in the ``base_params`` of a wrapper."""
     out = {k: v for k, v in params.items() if k not in _UNWRITTEN or v != _UNWRITTEN[k]}
     if isinstance(out.get("base_params"), dict):
         out["base_params"] = header_params(out["base_params"])
@@ -77,11 +83,14 @@ def header_params(params: dict) -> dict:
 
 def read_params(codec_id: str, params: dict) -> dict:
     """The parameters of a header of ``codec_id`` as a codec takes them, the counterpart of :func:`header_params`: a
-    learned codec's header without ``decoder_precision`` was written in single precision, and the same holds for the
-    ``base_params`` of a wrapper, whose codec is ``base``. Every reader of a header's parameters goes through here."""
+    learned codec's header without ``decoder_precision`` was written in single precision, one of ``sperr`` without
+    ``side_order`` with the sides reversed, and the same holds for the ``base_params`` of a wrapper, whose codec is
+    ``base``. Every reader of a header's parameters goes through here."""
     out = dict(params)
     if codec_id in LEARNED_IDS:
         out.setdefault("decoder_precision", "single")
+    if codec_id == "sperr":
+        out.setdefault("side_order", "reversed")
     if isinstance(out.get("base"), str) and isinstance(out.get("base_params"), dict):
         out["base_params"] = read_params(out["base"], out["base_params"])
     return out
