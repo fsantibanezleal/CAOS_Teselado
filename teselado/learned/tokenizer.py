@@ -18,16 +18,18 @@ from teselado.codecs.residual import check_patch_param, code_residual, decode_re
 from teselado.description import Description, DescriptionError, StreamSpec, seal
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.learned.base import LearnedCodec, relative_l2
+from teselado.learned.base import LearnedCodec, pop_precision, relative_l2
 from teselado.learned.nets import (
     LEVELS,
     GridAutoencoder,
+    decode_context,
     deterministic_cpu,
+    module_input,
     pad_field,
     scale_in,
     scale_out,
 )
-from teselado.residual_coding import pop_mode, scan_layout
+from teselado.residual_coding import pop_mode, read_params, scan_layout
 
 CROP = 64
 
@@ -61,7 +63,8 @@ class _GridTokenizer(LearnedCodec):
         width = check_patch_param(params, "width", 64, 8, 256)
         if width % 8:
             raise ValueError(f"width must be a multiple of 8 (GroupNorm groups), got {width}")
-        out: dict[str, Any] = {"downsample": int(f), "width": width, **cls._extra_params(params), **pop_mode(params)}
+        out: dict[str, Any] = {"downsample": int(f), "width": width, **cls._extra_params(params), **pop_mode(params),
+                               **pop_precision(params)}
         if params:
             raise ValueError(f"unknown {cls.id} parameters {sorted(params)}")
         if sha is not None:
@@ -100,13 +103,13 @@ class _GridTokenizer(LearnedCodec):
 
     def _predict(self, idx: np.ndarray, domain: Domain, module, nq: int) -> np.ndarray:
         """The prediction in field units (float64) from the first ``nq`` symbol planes; the encoder and the decoder
-        both go through this function, on the same padded shape."""
+        both go through this function, on the same padded shape, with the network of :meth:`_decoder`."""
         h, w = self._latent_shape(domain)
         t = torch.from_numpy(np.ascontiguousarray(idx)).reshape(1, h, w, -1)
-        with deterministic_cpu():
-            y = module.decode_indices(t, nq)
+        with decode_context(module):
+            y = module.decode_indices(module_input(t, module), nq)
         H, W = domain.shape
-        return scale_out(y[0, 0, :H, :W].double().numpy(), self._lo, self._hi)
+        return scale_out(y[0, 0, :H, :W].double().cpu().numpy(), self._lo, self._hi)
 
     def _read_symbols(self, streams: dict[str, bytes], domain: Domain, nq: int) -> np.ndarray:
         h, w = self._latent_shape(domain)
@@ -131,13 +134,13 @@ class _GridTokenizer(LearnedCodec):
             StreamSpec(name, "symbols", "ans-static", int(idx.shape[0]), encode_ints(idx[:, q]))
             for q, name in enumerate(self.stream_names)
         ]
-        pred = self._predict(idx, domain, module, self.n_quantizers)
+        pred = self._predict(idx, domain, self._decoder(self._params), self.n_quantizers)
         return specs + code_residual(u, pred, eps, scan_layout(domain), self.residual_mode)
 
     def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
-        module = self._need_module(domain, params)
+        self._need_module(domain, params)
         idx = self._read_symbols(streams, domain, self.n_quantizers)
-        return self._predict(idx, domain, module, self.n_quantizers)
+        return self._predict(idx, domain, self._decoder(params), self.n_quantizers)
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
         pred = self._prediction(streams, domain, eps, params)
@@ -260,7 +263,16 @@ class ResidualFsqCodec(_GridTokenizer):
     def stream_names(self) -> list[str]:
         return [f"symbols.q{q}" for q in range(self.n_quantizers)]
 
-    def decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
+    def _read_network(self, description: Description, domain: Domain):
+        """The network the description's header names, after checking its state."""
+        try:
+            params = type(self)._validate_params(read_params(self.id, description.header["codec"]["params"]))
+        except ValueError as exc:
+            raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
+        self._need_module(domain, params)
+        return self._decoder(params)
+
+    def _decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
         """The prediction (float64, field units, no residual) rebuilt from the leading streams of ``prefixes[level]``.
 
         Only those streams are read: replacing any later stream changes nothing.
@@ -274,7 +286,7 @@ class ResidualFsqCodec(_GridTokenizer):
         entry = next((p for p in h["prefixes"] if p["level"] == level), None)
         if entry is None:
             raise DescriptionError(f"the description has no prefix level {level}")
-        module = self._need_module(domain, h["codec"]["params"])
+        module = self._read_network(description, domain)
         nq = int(entry["streams"])
         lead = list(description.streams[:nq])
         if [n for n, _ in lead] != self.stream_names[:nq]:
@@ -311,7 +323,7 @@ class ResidualFsqCodec(_GridTokenizer):
 
     def decode_prefix_streams(self, description: Description, domain: Domain, nq: int) -> np.ndarray:
         description.check_seal()
-        module = self._need_module(domain, description.header["codec"]["params"])
+        module = self._read_network(description, domain)
         idx = self._read_symbols(dict(description.streams[:nq]), domain, nq)
         return self._predict(idx, domain, module, nq)
 

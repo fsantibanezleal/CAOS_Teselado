@@ -3,6 +3,7 @@ residual convolution blocks, the grid autoencoder and the quantizer adapter over
 from __future__ import annotations
 
 import contextlib
+import copy
 import math
 
 import numpy as np
@@ -19,9 +20,11 @@ LEVELS = (8, 5, 5, 5)
 def deterministic_cpu():
     """Run a block without gradients, with deterministic algorithms and one intra-op thread; both are restored.
 
-    Every forward pass inside ``encode`` and ``decode`` runs in this context on CPU in float32, so the prediction the
-    encoder uses is the one the decoder rebuilds on the same machine and library versions. Another machine may differ
-    by rounding: the verify-and-escape step of the base class covers only the encoding machine.
+    Every forward pass inside ``encode`` and ``decode`` on the CPU runs in this context. The encoder's passes are in
+    float32 and only choose symbols, which are transmitted. The passes from the symbols to the prediction run in the
+    precision the description names: float64 (:func:`float64_copy`), whose rounding on another processor stays far
+    below the decoder tolerance, or float32 (descriptions of earlier releases and ``decoder_precision="single"``),
+    where another processor may differ by more than that tolerance.
     """
     prev = torch.are_deterministic_algorithms_enabled()
     warn = torch.is_deterministic_algorithms_warn_only_enabled()
@@ -34,6 +37,32 @@ def deterministic_cpu():
     finally:
         torch.set_num_threads(threads)
         torch.use_deterministic_algorithms(prev, warn_only=warn)
+
+
+def _to_double(module, args):
+    return tuple(a.double() if torch.is_tensor(a) and a.is_floating_point() else a for a in args)
+
+
+def float64_copy(module: nn.Module) -> nn.Module:
+    """A copy of ``module`` in float64 that brings the floating inputs of every layer with parameters to float64 before
+    the layer (dequantized codes are float32 as the library makes them); the module itself stays in float32."""
+    out = copy.deepcopy(module).double().eval()
+    for layer in out.modules():
+        if next(layer.parameters(recurse=False), None) is not None:
+            layer.register_forward_pre_hook(_to_double)
+    return out
+
+
+def module_input(t: torch.Tensor, module: nn.Module) -> torch.Tensor:
+    """``t`` on the device of ``module``, and in its precision when it is a floating tensor."""
+    p = next(module.parameters())
+    return t.to(p.device, p.dtype if t.is_floating_point() else t.dtype)
+
+
+def decode_context(module: nn.Module):
+    """:func:`deterministic_cpu` for a network on the CPU. On a graphics card only gradients are off: its rounding in
+    float64 is far below every tolerance used, and no global torch setting is changed."""
+    return deterministic_cpu() if next(module.parameters()).device.type == "cpu" else torch.no_grad()
 
 
 # padding and scaling ------------------------------------------------------------------------------------------------

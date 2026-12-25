@@ -1,4 +1,5 @@
-"""Dual quantization with a pointwise bound, bound verification and generalised Lloyd (LBG) vector quantization."""
+"""Dual quantization with a pointwise bound (Tian et al. 2020, cuSZ, doi:10.1145/3410463.3414624), bound verification
+and generalised Lloyd (LBG) vector quantization."""
 from __future__ import annotations
 
 import numpy as np

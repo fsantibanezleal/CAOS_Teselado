@@ -1,4 +1,5 @@
-"""Lorenzo predictor on dual-quantized integer codes: exact first-order differences in int64."""
+"""Lorenzo predictor (Ibarria et al. 2003, doi:10.1111/1467-8659.00681) on dual-quantized integer codes: exact
+first-order differences in int64."""
 from __future__ import annotations
 
 from typing import Any

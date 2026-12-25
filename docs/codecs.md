@@ -32,8 +32,9 @@ source at every value, because the base class decodes the streams in the same pr
 | `offset-grid` | Offsets chosen for rate (no tolerance) | as the base | where the base has a residual grid | via base |
 
 A codec outside its domains raises `NotApplicableError` with the reason. "Bit exact" means `bit_exact_decode = True` on the
-class: the decode uses integer arithmetic only. A learned codec decodes identically on the machine and library versions
-that encoded; another machine may differ by rounding (see [architecture.md](architecture.md), determinism rules).
+class: the decode uses integer arithmetic only. A learned codec has `bit_exact_decode = False`; in double precision (its
+default) another processor differs only by rounding of float64, far below the decoder tolerance, and in single precision
+it may differ by more (see [architecture.md](architecture.md), decoder platforms).
 
 The common stream is the last pair of every error-bounded codec: `residual` (the dual-quantized difference between the
 source and the prediction at `eps`, ANS coded) and `escapes` (values the codec could not hold, empty when none). Measured
@@ -47,7 +48,8 @@ and `tests/codecs/test_patch_codecs.py` assert it on their 2D fields.
 Dual quantization, `q = rint(x / (2 eps))` as int64 (it raises `ValueError` beyond $2^{52}$, a bound too fine for float64),
 then the first difference along every axis (the Lorenzo predictor by inclusion-exclusion in 1D, 2D and 3D, exact in int64).
 Meshes and point clouds are scanned in `point_order(domain)` (Morton order) and use the 1D form. Decoding is a cumulative
-sum along each axis. Reference 1 of [references.md](references.md).
+sum along each axis. The predictor is that of reference 52 of [references.md](references.md), the quantization before the
+prediction that of reference 53, the error-bounded structure that of reference 1.
 
 * Parameters: `order` = 1 (the only value).
 * `value_grid = True`: every value it does not escape decodes to exactly $2\varepsilon\operatorname{rint}(x / 2\varepsilon)$, which is what lets the projection of `certified` shift its grid per region (`offsets`).
@@ -206,18 +208,21 @@ pointcloud and grid2 at 1e-2.
 All learned codecs are `LearnedCodec`s (module `teselado.learned.base`): they hold a trained network as shared state, saved in a
 canonical byte format whose SHA-256 is the `state_sha256` in every header and checked at decode; they are trained with `fit`
 ([training.md](training.md)); the weights are shared decoder state and are not counted in the payload (the product reports
-them as `model_bytes`). Every forward pass inside `encode` and `decode` runs deterministically on the CPU in float32. The
+them as `model_bytes`). Every forward pass inside `encode` and `decode` on the CPU runs deterministically. Every learned
+codec takes `decoder_precision` (`"double"`, default, or `"single"`), the precision of the passes from the symbols to the
+prediction; the encoder's symbol choice is float32. A header records `"double"`; without the key it is read as
+`"single"`. `decode` and `decode_prefix` take `device` (`"cpu"` or, in double precision, `"cuda"`). The
 residual stage makes the bound hold whatever the network predicts, so an untrained network (`init_untrained`) still holds the
-bound at an untrained rate. `bit_exact_decode = False`.
+bound at an untrained rate. `bit_exact_decode = False`: equality across machines is measured, not proven.
 
 | Id | Architecture | Parameters (defaults) | Streams |
 |---|---|---|---|
-| `vqvae` | Convolutional encoder, EMA vector quantizer (decay 0.99, k-means init, dead-code replacement, commitment 0.25, straight-through), mirrored decoder; reference 13 | `downsample` 8, `width` 64, `latent_dim` 32, `codebook_size` 512 | `symbols`, `residual`, `escapes` |
-| `fsq` | The same convolutional shell with finite scalar quantization, levels [8, 5, 5, 5] (1000 codes), no codebook; reference 14 | `downsample` 8, `width` 64, `latent_dim` 4, `levels` [8, 5, 5, 5] | `symbols`, `residual`, `escapes` |
-| `rfsq` | Residual FSQ, 4 stages, trained with random stage dropping so every prefix decodes; reference 15 | as `fsq` plus `num_quantizers` 4 | `symbols.q0` to `symbols.q3`, `residual`, `escapes`; `prefixes` in the header |
-| `ae-predictor` | Blocks of 32 x 32, a small autoencoder to 16 latent values quantized with `latent_step`; per block the cheaper of the block-local Lorenzo predictor and the autoencoder prediction; reference 16 | `block` 32, `width` 32, `latent_dim` 16, `latent_step` 0.05 | `select`, `symbols`, `residual`, `escapes` |
-| `set-field` | Fixed tessellation (`patch` x `patch` blocks, or k-d leaves of at most `leaf` points); set encoder, FSQ to one symbol per patch, FiLM sine decoder, patch means coded apart | `patch` 16 (studied 8, 16, 32), `leaf` 256 (studied 64, 256, 1024), `width` 128, `siren_width` 64 | `symbols`, `side`, `residual`, `escapes` |
-| `tessellation` | Adaptive tiling and per-patch levels by optimal pruning, residual set-field network, certified prefixes ([tessellation_theory.md](tessellation_theory.md)) | `width` 128, `siren_width` 64, `n_quantizers` 4, `fsq_levels` [8, 8, 8, 5, 5, 5], `p_max` 64, `p_min` 8, `l_max` 1024, `l_min` 64, `adapt_tree` true, `tree_guard` true (with `adapt_tree`, also code every fixed tree of the patch range and keep the description with the fewest payload bits), `adapt_levels` true, `fixed_patch`, `fixed_levels` (none), `iterations` 2, `residual_coding` `"adaptive"` | `tree`, `levels`, `means`, `gains`, `bounds`, `symbols.q0`..., `residual`, `escapes`; prefixes in the header |
+| `vqvae` | Convolutional encoder, EMA vector quantizer (decay 0.99, k-means init, dead-code replacement, commitment 0.25, straight-through), mirrored decoder; reference 13 | `downsample` 8, `width` 64, `latent_dim` 32, `codebook_size` 512, `decoder_precision` `"double"` | `symbols`, `residual`, `escapes` |
+| `fsq` | The same convolutional shell with finite scalar quantization, levels [8, 5, 5, 5] (1000 codes), no codebook; reference 14 | `downsample` 8, `width` 64, `latent_dim` 4, `levels` [8, 5, 5, 5], `decoder_precision` `"double"` | `symbols`, `residual`, `escapes` |
+| `rfsq` | Residual FSQ, 4 stages, trained with random stage dropping so every prefix decodes; reference 15 | as `fsq` plus `num_quantizers` 4, `decoder_precision` `"double"` | `symbols.q0` to `symbols.q3`, `residual`, `escapes`; `prefixes` in the header |
+| `ae-predictor` | Blocks of 32 x 32, a small autoencoder to 16 latent values quantized with `latent_step`; per block the cheaper of the block-local Lorenzo predictor and the autoencoder prediction; reference 16 | `block` 32, `width` 32, `latent_dim` 16, `latent_step` 0.05, `decoder_precision` `"double"` | `select`, `symbols`, `residual`, `escapes` |
+| `set-field` | Fixed tessellation (`patch` x `patch` blocks, or k-d leaves of at most `leaf` points); set encoder, FSQ to one symbol per patch, FiLM sine decoder, patch means coded apart | `patch` 16 (studied 8, 16, 32), `leaf` 256 (studied 64, 256, 1024), `width` 128, `siren_width` 64, `decoder_precision` `"double"` | `symbols`, `side`, `residual`, `escapes` |
+| `tessellation` | Adaptive tiling and per-patch levels by optimal pruning, residual set-field network, certified prefixes ([tessellation_theory.md](tessellation_theory.md)) | `width` 128, `siren_width` 64, `n_quantizers` 4, `fsq_levels` [8, 8, 8, 5, 5, 5], `p_max` 64, `p_min` 8, `l_max` 1024, `l_min` 64, `adapt_tree` true, `tree_guard` true (with `adapt_tree`, also code every fixed tree of the patch range and keep the description with the fewest payload bits), `adapt_levels` true, `fixed_patch`, `fixed_levels` (none), `iterations` 2, `residual_coding` `"adaptive"`, `decoder_precision` `"double"` | `tree`, `levels`, `means`, `gains`, `bounds`, `symbols.q0`..., `residual`, `escapes`; prefixes in the header |
 
 Notes on the learned codecs:
 

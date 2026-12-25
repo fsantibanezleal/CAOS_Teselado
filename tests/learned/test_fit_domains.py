@@ -7,6 +7,7 @@ pytest.importorskip("vector_quantize_pytorch")
 
 from learned_cases import PARAMS, eps_of, field_on, make_domain, max_ratio, train_fields  # noqa: E402
 
+import teselado.learned  # noqa: E402,F401  (registers the codecs)
 from teselado.codecs import get  # noqa: E402
 from teselado.domain import Domain  # noqa: E402
 

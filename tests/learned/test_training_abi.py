@@ -25,15 +25,18 @@ LEARNED = Path(__file__).resolve().parents[2] / "teselado" / "learned"
 # tessellation.py, tokenizer.py: re-pinned for the sealed header (checked before a decode, rebuilt after an
 # encode); fit and the loader use neither.
 # nets.py: re-pinned for the dead-code keyword the library supports: the same reset rule, so nothing trained changes.
+# aepredictor.py, base.py, nets.py, setfield.py, tessellation.py, tokenizer.py: re-pinned for `decoder_precision`, the
+# precision of the passes from the symbols to the prediction. It stays out of `arch_params()` and of the state, and
+# `fit`, the losses, the networks and the checkpoint loader do not use it.
 PINNED = {
-    "aepredictor.py": "f720ee98aa9279fd529943721ff1a50f343e18241d70357281a5fa06b4563b83",
-    "base.py": "4d0b1c503a1e94263a8eee141277bce9dce16b55c681e077234f038e19a8cb85",
+    "aepredictor.py": "0e36c03d30f630b9c6a2ced285d703b9b240ca60c8b51f9c1ea364d3304344fe",
+    "base.py": "486e91737301b282a67ba05ea735ae4ed5b3f07b812c12973d87663b97946bca",
     "checkpoint.py": "e3da39ee6ec88f51a95f78f8170f545004be0657f153b9450d9901664679f5f1",
-    "nets.py": "f1839dfb895a127f1a7e193b66d4139fe8e7cd8bd98848e191ebf6a63a82effd",
+    "nets.py": "3f6f3742b642ffab890c9c4f62ed45365e6001e8c06873186f908477e88d8533",
     "project.py": "bc3947d901495138b0b939846afceff0cc4e654293a051d83380e6a4f50d6e39",
-    "setfield.py": "aa6a1c9b503a53525ebe81275a63ed96c18af8ee1bb02eee3cef441ef5b8478d",
-    "tessellation.py": "638396c933205f1b31435f052fdcee5b34891e05735d8f3ae41d58ade74798e1",
-    "tokenizer.py": "aea93b4a51d1f03754f376689a8e176665265de150631da06be424ec48734dbe",
+    "setfield.py": "efc302d1afa39380300eb07d9afe32da85290972b86fc1bc30c04412f0f1ab40",
+    "tessellation.py": "6851bc38b76758efee20a1255f019cafe8cd604a3ade1c4b5c032f849f239b6e",
+    "tokenizer.py": "9eda0265df84170762933f3d77adfcdc28ccb399e188c7e39e34948c6073c5c9",
     "train.py": "8b868a4ac795b66c41e7df0e555705d60265fdef275c8f69f93067d3e2b27f14",
 }
 

@@ -302,6 +302,17 @@ The record's `val_rel_l2` against `val_rel_l2_mean` says whether the network bea
 [training.md](training.md). Twenty steps on a 32 x 32 field are an API example, not a model. The bound holds at any state: an
 untrained network (`init_untrained(lo, hi)`) holds it too, at a higher rate.
 
+A learned codec decodes in double precision by default, so another processor gets the same field. A wrapper over a learned
+base runs its network where `base_device` says (`"cpu"`, default, or `"cuda"`):
+
+```python
+from teselado.certify import CertifiedCodec
+
+wrapped = CertifiedCodec.with_base(codec, block=8)          # the set-field codec fitted above
+d = wrapped.encode(x, domain, eps, tau=eps * 8)
+y = wrapped.decode(d, domain, base_device="cpu")            # "cuda" runs the network on the graphics card
+```
+
 ### Progressive prefixes and certified bounds
 
 ```python
@@ -371,7 +382,7 @@ never a silent fallback.
 | `ValueError: tau ... must exceed the decoder tolerance times the largest region weight` | Raise `tau` or lower `delta` |
 | `ValueError: eps must exceed the box ...` | `beta * eps` plus the tolerances leaves nothing for the base codec; lower `beta` |
 | `ValueError: non-finite value ... at index ...` | The field has NaN or infinity at the named index. Fill them before encoding (a mask is outside the package) |
-| The bytes of a learned description differ on another machine | By design: torch rounds differently across platforms. The bound and the integrals hold on the machine that wrote it; a description is reproducible on the same machine and library versions ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)) |
+| The bytes of a learned description differ on another machine | By design: the encoder chooses the symbols in float32, which torch rounds differently across platforms. A description written in double precision decodes to the same field elsewhere, so its bound holds there; its bytes are reproducible on the same machine and library versions ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)) |
 | `test_set_field_bytes_unchanged` skipped | The pinned hash is platform specific and is skipped elsewhere |
 | pytest fails at start in an environment with an old `zarr` or `numcodecs` plugin | Run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (observed by the authors with release 0.01.000) |
 | `tesela` encode takes tens of seconds | The recovery is the projection: `mechanism="projection"`, three functionals or one of `beta`, `anchor` and `offsets` was given, or the count of offsets passed 4096. Its automatic anchor and box share run the base 12 times, and each run codes every tree of the tree guard: 42 to 55 s on a 128 x 384 field on CPU ([measured here](tessellation_theory.md), section 9). Leave those parameters out, so that the offsets run the base once (0.8 to 6.0 s a field there), or fix both `beta` and `anchor` (3.2 to 4.4 s), or build the base with `tree_guard=False` (21 to 34 s) |

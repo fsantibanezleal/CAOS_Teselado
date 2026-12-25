@@ -1,4 +1,6 @@
-"""Certified conservative recovery: a pointwise bound and region integrals that hold on every decoder platform.
+"""Certified conservative recovery: a pointwise bound and region integrals that hold on every decoder platform whose
+base reconstruction is within the tolerance ``delta`` of the encoder's (a learned base written in single precision is
+only known to be so on the machine that wrote it: docs/architecture.md, decoder platforms).
 
 An error-bounded base codec holds ``|v - u| <= eps_q`` but not the integral of a quantity over a region. The
 ``certified`` codec wraps any registered base codec as follows.
@@ -51,12 +53,12 @@ from typing import Any, Callable
 
 import numpy as np
 
-from teselado.codecs.base import Codec, EscapeCoder, check_input, get, register
+from teselado.codecs.base import _REGISTRY, Codec, EscapeCoder, check_input, get, register
 from teselado.description import Description, DescriptionError, StreamSpec, make_description, make_header
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
 from teselado.offsets import OFFSET_LIMIT, choose, offset_count, offset_of, offsets_stream, read_offsets
-from teselado.residual_coding import header_params
+from teselado.residual_coding import header_params, read_params
 from teselado.tree import KdTree
 
 _EPS64 = 2.220446049250313e-16
@@ -683,6 +685,16 @@ class _Wrapper(Codec):
     def _finish_params(cls, out: dict[str, Any], base_inst: Codec) -> None:
         return None
 
+    def _check_base_device(self, description: Description, base_device) -> None:
+        """Refuse a ``base_device`` a learned base cannot decode this description on, before anything is decoded: a
+        description of another codec or of a base without a network is left to the decode."""
+        if str(base_device) == "cpu" or description.header["codec"]["id"] != self.id:
+            return
+        params = read_params(self.id, description.header["codec"]["params"])
+        check = getattr(_REGISTRY.get(params.get("base")), "_check_device", None)
+        if check is not None:
+            check(base_device, params["base_params"])
+
     # helpers --------------------------------------------------------------------------------------------------
     @staticmethod
     def _effective_regions(domain: Domain, regions: str) -> str:
@@ -986,7 +998,7 @@ class _Conserving(_Wrapper):
         """(header, validated parameters, plan, dtype) of a description, or DescriptionError."""
         h = self._check_header(description, domain)
         try:
-            params = type(self)._validate_params(self._header_params(dict(h["codec"]["params"])))
+            params = type(self)._validate_params(self._header_params(read_params(self.id, h["codec"]["params"])))
         except DescriptionError:
             raise
         except (KeyError, ValueError) as exc:
@@ -1019,13 +1031,15 @@ class _Conserving(_Wrapper):
             raise DescriptionError(f"cannot decode the streams: {exc}") from exc
         return h, params, plan, dtype
 
-    def _reconstruct(self, description: Description, domain: Domain, labels, perturb, platform=None):
+    def _reconstruct(self, description: Description, domain: Domain, labels, perturb, platform=None,
+                     base_device: str = "cpu"):
+        self._check_base_device(description, base_device)
         h, params, plan, dtype = self._prepare(description, domain, labels)
         try:
             data = dict(description.streams)
             base = self._base_codec(params)
             base_desc = self._split_base(description, domain, params, plan.eps_q)
-            v0b = base.decode(base_desc, domain).reshape(-1).astype(np.float64)
+            v0b = base.decode(base_desc, domain, **base._device_kwargs(base_device)).reshape(-1).astype(np.float64)
             edtype = dtype
             m = off = None
             if params.get("anchor") == "means":
@@ -1083,15 +1097,19 @@ class _Conserving(_Wrapper):
     def _solve(self, plan, v0, box, mhat, perturb):
         raise NotImplementedError
 
-    def decode(self, description: Description, domain: Domain, *, labels=None, _perturb=None) -> np.ndarray:
-        st = self._reconstruct(description, domain, labels, _perturb)
+    def decode(
+        self, description: Description, domain: Domain, *, labels=None, base_device: str = "cpu", _perturb=None,
+    ) -> np.ndarray:
+        """Decode; ``base_device`` is where the network of a learned base runs (``LearnedCodec.decode``)."""
+        st = self._reconstruct(description, domain, labels, _perturb, base_device=base_device)
         want = domain.shape if domain.shape is not None else (domain.n_values,)
         return st["v"].astype(st["plan"].dtype).reshape(want)
 
 
 @register
 class CertifiedCodec(_Conserving):
-    """``certified``: any base codec, plus a decoder-platform-independent pointwise bound and region integrals.
+    """``certified``: any base codec, plus a decoder-platform-independent pointwise bound and region integrals (for a
+    learned base, in double precision).
 
     Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``beta`` (default ``"auto"``: the encoder tries
     0.02, 0.035, 0.05, 0.08, 0.12 and 0.16 and keeps the smallest description; a number fixes it) the share of eps left
@@ -1270,15 +1288,18 @@ class CertifiedCodec(_Conserving):
         self._verify(desc, domain, x, plan, labels)
         return desc
 
-    def _reconstruct(self, description: Description, domain: Domain, labels, perturb, platform=None, device=None):
+    def _reconstruct(self, description: Description, domain: Domain, labels, perturb, platform=None, device=None,
+                     base_device: str = "cpu"):
+        self._check_base_device(description, base_device)
         h, params, plan, _ = self._prepare(description, domain, labels)
         if params.get("mechanism") != "offset":
-            return super()._reconstruct(description, domain, labels, perturb, platform)
+            return super()._reconstruct(description, domain, labels, perturb, platform, base_device)
         try:
             base = self._base_codec(params)
             base_desc = self._split_base(description, domain, params, plan.eps_q)
-            st = _offset_values(base, base_desc, description, domain, plan.labels, plan.n_regions, plan.eps_q,
-                                params["offset_count"], perturb, device)
+            with base._on_device(base_device):
+                st = _offset_values(base, base_desc, description, domain, plan.labels, plan.n_regions, plan.eps_q,
+                                    params["offset_count"], perturb, device)
         except DescriptionError:
             raise
         except ValueError as exc:
@@ -1436,10 +1457,12 @@ class CertifiedCodec(_Conserving):
 
     def decode(
         self, description: Description, domain: Domain, *, labels=None, backend: str = "numpy", device: str = "cpu",
-        _perturb=None,
+        base_device: str = "cpu", _perturb=None,
     ) -> np.ndarray:
         """Decode; ``backend="torch"`` computes the projection with torch in float64 on ``device`` (``"cpu"`` or
-        ``"cuda"``) instead of numpy. The base decode, the refinement and the targets stay on the CPU, so the
+        ``"cuda"``) instead of numpy. ``base_device`` is where the network of a learned base runs (in float64, so it
+        gives the CPU's values; a description in single precision stays on the CPU). The refinement and the targets
+        stay on the CPU, so the
         platforms differ only in the projection of the same ``v0``: the pointwise bound holds on every platform, and
         the region integrals hold within the solver tolerance of the multiplier. A missing torch extra or device is an
         error (``pip install "teselado[learned]"``), never a fall back to numpy."""
@@ -1459,7 +1482,7 @@ class CertifiedCodec(_Conserving):
                 return project_torch(*a, device=dev)
         elif backend != "numpy":
             raise ValueError(f"unknown decode backend {backend!r}: use 'numpy' or 'torch'")
-        st = self._reconstruct(description, domain, labels, _perturb, platform, dev)
+        st = self._reconstruct(description, domain, labels, _perturb, platform, dev, base_device)
         want = domain.shape if domain.shape is not None else (domain.n_values,)
         return st["v"].astype(st["plan"].dtype).reshape(want)
 
@@ -1496,11 +1519,15 @@ class CertifiedCodec(_Conserving):
         field = None if m is None and off is None else _add_back(np.zeros(plan.labels.size), m, off)
         return base, base_desc, field
 
-    def decode_prefix(self, description: Description, domain: Domain, level: int, *, labels=None) -> np.ndarray:
+    def decode_prefix(
+        self, description: Description, domain: Domain, level: int, *, labels=None, base_device: str = "cpu",
+    ) -> np.ndarray:
         """The base's prediction from the leading streams of ``prefixes[level]`` (float64, field units, no residual,
         no projection), plus the anchor field when the description is anchored. A base without prefixes refuses."""
+        self._check_base_device(description, base_device)
         base, base_desc, field = self._prefix_context(description, domain, labels)
-        y = np.asarray(base.decode_prefix(base_desc, domain, level), dtype=np.float64).reshape(-1)
+        kw = base._device_kwargs(base_device)
+        y = np.asarray(base.decode_prefix(base_desc, domain, level, **kw), dtype=np.float64).reshape(-1)
         if field is not None:
             y = y + field
         want = domain.shape if domain.shape is not None else (domain.n_values,)
@@ -1530,7 +1557,7 @@ def recovery_inputs(description: Description, domain: Domain, *, labels=None, co
                 f"recovery inputs exist for 'certified' and 'tesela' descriptions, not {h['codec']['id']!r}"
             )
         try:
-            codec = cls(**h["codec"]["params"])
+            codec = cls(**read_params(h["codec"]["id"], h["codec"]["params"]))
         except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
     elif not isinstance(codec, CertifiedCodec) or h["codec"]["id"] != codec.id:
