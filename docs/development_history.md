@@ -1,11 +1,12 @@
 # Development history
 
-Five releases have been published, each on PyPI and archived on Zenodo under the concept DOI
+Six releases have been published, each on PyPI and archived on Zenodo under the concept DOI
 [10.5281/zenodo.25512156](https://doi.org/10.5281/zenodo.25512156):
 
 | Release | PyPI | Date | Version DOI |
 |---|---|---|---|
-| 0.01.004 | 0.1.4 | 2026-12-24 | under the concept DOI |
+| 0.01.005 | 0.1.5 | 2026-12-25 | under the concept DOI |
+| 0.01.004 | 0.1.4 | 2026-12-24 | [10.5281/zenodo.25617768](https://doi.org/10.5281/zenodo.25617768) |
 | 0.01.003 | 0.1.3 | 2026-12-24 | [10.5281/zenodo.25600705](https://doi.org/10.5281/zenodo.25600705) |
 | 0.01.002 | 0.1.2 | 2026-12-22 | [10.5281/zenodo.25520518](https://doi.org/10.5281/zenodo.25520518) |
 | 0.01.001 | 0.1.1 | 2026-12-22 | [10.5281/zenodo.25515018](https://doi.org/10.5281/zenodo.25515018) |
@@ -14,6 +15,21 @@ Five releases have been published, each on PyPI and archived on Zenodo under the
 The entries below are grouped by release, newest first, from `CHANGELOG.md`, the merge commits of `develop`
 (`git log --merges`) and the texts of the pull requests. Each entry says what changed and why, and points to the page
 that holds the method.
+
+## 0.01.005 (2026-12-25)
+
+### #PRN Release 0.01.005 ([pull request PRN](https://github.com/fsantibanezleal/CAOS_Teselado/pull/PRN))
+
+PyPI 0.1.5, carrying #54 and the table of what a decode moves between processors, in both precisions
+([architecture.md](architecture.md), decoder platforms). Trained models stay current: nothing that `fit` runs has changed its result.
+
+### #54 Learned descriptions decode to the same field on another processor (merge 6ff5f3b, 2026-12-24; commits fcdbf07, f6a5d69, f2d7d53; [pull request 54](https://github.com/fsantibanezleal/CAOS_Teselado/pull/54))
+
+The continuous integration of `main` failed on one runner after 0.01.004: a learned codec checked its bound against its own
+decode, and its decoder network, in float32, rounds differently under other instruction sets
+([issue 53](https://github.com/fsantibanezleal/CAOS_Teselado/issues/53)). The network from the symbols to the prediction now runs in
+float64 and the header names the precision, so that earlier descriptions are read as they were written; a learned base can
+decode on a graphics card. The origins of the Lorenzo predictor and of dual quantization are credited.
 
 ## 0.01.004 (2026-12-24)
 

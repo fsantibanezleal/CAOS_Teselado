@@ -39,6 +39,7 @@ exactly one serialization and its bytes are a function of its content.
 | `streams` | The list of streams, below |
 | `prefixes` | The progressive prefixes, coarse to fine; empty when the description is not progressive |
 | `payload_bits` | Eight times the sum of the stream bytes: the rate of the field, header excluded |
+| `crc32` | Since contract 1.2.0: the CRC-32 of the header itself, computed over its canonical JSON without this property |
 
 Each stream entry has `name` (`^[a-z0-9][a-z0-9_.-]*$`), `role` (`tree`, `symbols`, `residual`, `escapes`, `side`,
 `lossless`, `external`, `prefix`), `coder` (`ans-static`, `ans-classes`, `raw`, `zstd`, `external`), `offset`, `bytes`, `count` (the
@@ -64,7 +65,7 @@ bytes):
 ```
 
 (The sha256 is shortened here; the values are the output of the command with version 0.1.0. A later version writes its own
-number in `engine_version`.)
+number in `engine_version` and, since contract 1.2.0, adds the header's `crc32`.)
 
 ## Streams of the offset mechanism
 
@@ -149,7 +150,8 @@ they cover (read from each table before anything is allocated), a truncated bloc
    not decrease; bits do not decrease; bounds do not increase;
 9. the header is in canonical form;
 10. the bytes after the header are exactly the streams (neither truncated nor trailing bytes);
-11. every stream that carries `crc32` matches it.
+11. every stream that carries `crc32` matches it;
+12. a header that carries `crc32` matches it. A header without the property, written before contract 1.2.0, is accepted.
 
 A codec's `decode` adds: the codec id equals the header's, the domain hash equals `domain.sha256()`, the parameters
 re-validate from the header, and (for a trained codec) `state_sha256` equals the state in memory.

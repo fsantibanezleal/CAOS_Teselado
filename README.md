@@ -10,7 +10,7 @@
 `teselado` is the engine of [Tesela](https://github.com/fsantibanezleal/CAOS_Tesela). It cuts a field into patches, describes
 each patch with a few discrete symbols plus a correction, and recovers the field from that description with two guarantees
 that hold on every decoder platform the product measures: every recovered value is within `eps` of the source, and the
-weighted integral of every region is within `tau` of the source's. Release 0.01.004 is on PyPI as `teselado` 0.1.4.
+weighted integral of every region is within `tau` of the source's. Release 0.01.005 is on PyPI as `teselado` 0.1.5.
 
 ---
 
@@ -150,7 +150,7 @@ The residual of a field of The Well (CC BY 4.0), its class map and the bytes of 
 * Bound-targeted tessellation by optimal tree pruning on the estimated coded bits, with a guard that also codes every fixed
   tree of the patch range and keeps the fewest payload bits, certified bounds per patch and prefix and truncatable
   descriptions.
-* A self-describing container with a JSON schema, canonical header, a CRC-32 per stream and strict checks on read
+* A self-describing container with a JSON schema, canonical header, a CRC-32 of the header and of each stream, and strict checks on read
   ([docs/container.md](docs/container.md)).
 * Static-model ANS entropy coding of integer streams through `constriction`.
 * Training with a record (validation curve, patch-mean reference, timings), per-field domains, checkpoints verified by
@@ -160,7 +160,7 @@ The residual of a field of The Well (CC BY 4.0), its class map and the bytes of 
 
 ### 11. Metrics and status
 
-Status: release 0.01.004 (PyPI version 0.1.4, the same release without the zero padding), development status alpha.
+Status: release 0.01.005 (PyPI version 0.1.5, the same release without the zero padding), development status alpha.
 Every release is archived on Zenodo under the concept DOI [10.5281/zenodo.25512156](https://doi.org/10.5281/zenodo.25512156)
 (release 0.01.000: [10.5281/zenodo.25512157](https://doi.org/10.5281/zenodo.25512157); each later release gets its own version DOI under the concept DOI). Python 3.11 or newer; core dependencies
 `numpy>=1.26` and `constriction>=0.4`. Continuous integration runs the tests on Python 3.11 and 3.13 and checks that the core
