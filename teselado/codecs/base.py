@@ -155,6 +155,7 @@ class Codec(ABC):
         )
 
     def decode(self, description: Description, domain: Domain) -> np.ndarray:
+        description.check_seal()
         h = description.header
         if h["codec"]["id"] != self.id:
             raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
@@ -190,6 +191,7 @@ class Codec(ABC):
         """``(p, q)`` of a description: the prediction (float64, flat) and the residual codes (int64, flat, in value
         order). Every value that is not escaped decodes to ``cast(p + 2 eps q)``."""
         self._need_grid()
+        description.check_seal()
         h = description.header
         if h["codec"]["id"] != self.id:
             raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
@@ -239,6 +241,7 @@ class Codec(ABC):
 
     def decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
         """The field decoded from the leading streams of ``prefixes[level]``; a codec without prefixes refuses."""
+        description.check_seal()
         raise DescriptionError(f"codec {self.id} is not progressive")
 
 

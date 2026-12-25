@@ -15,7 +15,7 @@ import torch
 
 from teselado.codecs.base import check_input, register
 from teselado.codecs.residual import check_patch_param, code_residual, decode_residual
-from teselado.description import Description, DescriptionError, StreamSpec
+from teselado.description import Description, DescriptionError, StreamSpec, seal
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
 from teselado.learned.base import LearnedCodec, relative_l2
@@ -265,6 +265,7 @@ class ResidualFsqCodec(_GridTokenizer):
 
         Only those streams are read: replacing any later stream changes nothing.
         """
+        description.check_seal()
         h = description.header
         if h["codec"]["id"] != self.id:
             raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
@@ -304,10 +305,12 @@ class ResidualFsqCodec(_GridTokenizer):
             {"level": q, "streams": q + 1, "bits": 8 * sum(sizes[: q + 1]), "bound": bounds[q]}
             for q in range(self.n_quantizers)
         ]
+        desc.header = seal(desc.header)
         desc.validate()
         return desc
 
     def decode_prefix_streams(self, description: Description, domain: Domain, nq: int) -> np.ndarray:
+        description.check_seal()
         module = self._need_module(domain, description.header["codec"]["params"])
         idx = self._read_symbols(dict(description.streams[:nq]), domain, nq)
         return self._predict(idx, domain, module, nq)

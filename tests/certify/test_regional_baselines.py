@@ -12,6 +12,7 @@ from teselado.codecs import available, get
 from teselado.codecs.base import EscapeCoder
 from teselado.description import Description, DescriptionError, StreamSpec, make_description
 from teselado.domain import Domain
+from teselado.entropy import decode_ints
 
 CODECS = ("running-budget", "restore")
 EPS64 = np.finfo(np.float64).eps
@@ -106,6 +107,10 @@ def test_float32_with_a_large_offset_and_a_tolerance_close_to_the_decoder_margin
     margin = (delta + slack_int) * 64.0
     for factor in (1.0000001, 1.01, 3.0):
         tau = margin * factor
+        if cid == "running-budget" and factor < 2:  # its bounds meet the arithmetic floor: it says which tau would do
+            with pytest.raises(ValueError, match="too close"):
+                get(cid, block=8).encode(x, dom, eps, tau=tau)
+            continue
         _, y = _roundtrip(get(cid, block=8), x, dom, eps, tau)
         assert_both(x, y, dom, eps, tau)
     with pytest.raises(ValueError, match="tau"):
@@ -215,7 +220,7 @@ def test_running_budget_is_the_rule_of_the_paper(level_base, early_share):
     dom = Domain.grid(x.shape)
     eps, delta = 1e-2, 1e-8
     tau = 0.05 * eps * 64
-    codec = get("running-budget", block=8, level_base=level_base, early_share=early_share, delta=delta)
+    codec = get("running-budget", block=8, level_base=level_base, early_share=early_share, delta=delta, tighten=0)
     desc = codec.encode(x, dom, eps, tau=tau)
     y, levels = _reference_budget(
         x, dom, eps, tau, block=8, level_base=level_base, early_share=early_share, delta=delta
@@ -226,15 +231,11 @@ def test_running_budget_is_the_rule_of_the_paper(level_base, early_share):
     params = desc.header["codec"]["params"]
     assert params["level_base"] == level_base and params["early_share"] == early_share
     np.testing.assert_allclose(codec.decode(desc, dom), y, rtol=0, atol=1e-12)
-    from teselado.entropy import decode_ints
-
     np.testing.assert_array_equal(decode_ints(desc.stream("levels"), x.size), levels)
 
 
 def test_the_bound_never_falls_below_the_share_of_the_tolerance():
     """Under the paper's rule the remaining budget per remaining weight stays at least tau_p / W_k."""
-    from teselado.entropy import decode_ints
-
     x = 50 * _noise((48, 48))
     dom = Domain.grid(x.shape)
     eps = 1e-3 * float(x.max() - x.min())
@@ -289,7 +290,12 @@ def test_a_level_base_too_coarse_for_float64_is_refused():
     x = _noise((16, 16))
     dom = Domain.grid(x.shape)
     with pytest.raises(ValueError, match="level_base"):
-        get("running-budget", level_base=1e300).encode(x, dom, 1e-2, tau=1e-2)
+        get("running-budget", level_base=1e300, tighten=0).encode(x, dom, 1e-2, tau=1e-2)
+    # the search passes over such bounds and keeps one at which no value needs a level
+    codec = get("running-budget", level_base=1e300)
+    desc, y = _roundtrip(codec, x, dom, 1e-2, 1e-2)
+    assert not decode_ints(desc.stream("levels"), x.size).any()
+    assert_both(x, y, dom, 1e-2, 1e-2, block=16)
 
 
 # restore ------------------------------------------------------------------------------------------------------------

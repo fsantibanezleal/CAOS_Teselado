@@ -44,7 +44,7 @@ Defined in `pyproject.toml`:
 |---|---|---|
 | (none) | `numpy>=1.26`, `constriction>=0.4` | Domains, trees, quantizer, entropy coder, container, metrics, `lorenzo`, `patch-pca`, `shape-gain-vq`, `legendre`, `certified`, `lsq-projection`, `tightened-bound`, `running-budget`, `restore`, `offset-grid`, the torch-free tessellation code |
 | `codecs` | `pysz>=1.1`, `zfpy>=1.0`, `hdf5plugin>=5`, `h5py>=3.10`, `zstandard>=0.22` | `zstd`, `sz3`, `zfp`, `sperr`. A missing library raises `ImportError` naming `pip install teselado[codecs]` when the codec is constructed, not at import |
-| `learned` | `torch>=2.4`, `vector-quantize-pytorch>=1.34`, `einops>=0.8` | `vqvae`, `fsq`, `rfsq`, `ae-predictor`, `set-field`, `tessellation`, `tesela`, `fit`, checkpoints, `backend="torch"` of the certified decode |
+| `learned` | `torch>=2.4`, `vector-quantize-pytorch>=1.34.1`, `einops>=0.8` | `vqvae`, `fsq`, `rfsq`, `ae-predictor`, `set-field`, `tessellation`, `tesela`, `fit`, checkpoints, `backend="torch"` of the certified decode |
 | `dev` | `pytest`, `ruff`, `jsonschema`, `build`, `scipy` | The test suite and lint |
 
 Python 3.11 or newer: the `zfpy` binding publishes wheels from Python 3.11 only, and Python 3.10 reached its end of life in
@@ -133,6 +133,8 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
 * The Legendre codec orthonormalizes its basis by modified Gram-Schmidt run twice in a fixed column order (not LAPACK QR),
   so the signs of the columns are fixed by construction and the encoder and the decoder agree on any platform.
 * Domain hashes cover stored data only, never a value derived through the platform's math library.
+* The header is sealed by its own `crc32` (contract 1.2.0), so the same input gives the same header bytes; a description
+  written before 1.2.0 has no such property and is read as before.
 
 ## Failure behaviour
 
@@ -141,6 +143,12 @@ Corruption and misuse raise, they do not decode silently.
 * `DescriptionError` (a `ValueError`) names the failed check of the container: bad magic, truncated header or streams,
   non-canonical header, schema violation, non-contiguous offsets, a `payload_bits` that is not eight times the stream bytes,
   a prefix rule, a failed CRC-32, trailing bytes, a codec or domain mismatch.
+* Both parts are protected. Each stream carries a CRC-32 since contract 1.1.0, and the header carries one of its own
+  canonical JSON since contract 1.2.0, so an altered parameter (an offset count, a bound) is refused by `from_bytes` and by
+  every decoder before anything of it is used. A description written before has no header `crc32` (and before 1.1.0 none
+  per stream): its header is read as it stands.
+* An offsets count above 65536 is refused, and the offsets decoder computes only the offsets its stream names, so no
+  header makes it allocate a table.
 * Before the contract carried a checksum, a bit flip inside a stream body was caught only when it broke the ANS state:
   300 random single-bit flips in the streams of a 64 x 64 Lorenzo description raised in 283 cases and decoded silently to a
   wrong field in 17 ([pull request 1](https://github.com/fsantibanezleal/CAOS_Teselado/pull/1)). Contract 1.1.0 adds a

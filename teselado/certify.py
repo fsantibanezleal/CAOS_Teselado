@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import numbers
 from contextlib import contextmanager
 from typing import Any, Callable
 
@@ -54,7 +55,7 @@ from teselado.codecs.base import Codec, EscapeCoder, check_input, get, register
 from teselado.description import Description, DescriptionError, StreamSpec, make_description, make_header
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
-from teselado.offsets import choose, offset_count, offset_table, offsets_stream, read_offsets
+from teselado.offsets import OFFSET_LIMIT, choose, offset_count, offset_of, offsets_stream, read_offsets
 from teselado.residual_coding import header_params
 from teselado.tree import KdTree
 
@@ -67,6 +68,14 @@ MAX_LEVEL = 3  # refinement levels 1..3; level 4 in the ``refine`` stream marks 
 EXACT = MAX_LEVEL + 1
 MECHANISMS = ("auto", "offset", "projection")
 MAX_OFFSETS = 4096  # ``mechanism="auto"`` takes the projection above this many offsets
+
+
+class _Resolved(str):
+    """A value a codec chose itself, as ``params`` reports it: passed back to a constructor it counts as not given."""
+
+
+def _asked(value: Any) -> Any:
+    return None if isinstance(value, _Resolved) else value
 
 
 # regions -----------------------------------------------------------------------------------------------------------
@@ -338,7 +347,7 @@ def _take(params: dict[str, Any], name: str, default: Any) -> Any:
 
 
 def _num(value: Any, name: str, *, lo: float | None = None, hi: float | None = None, strict_lo=False, strict_hi=False):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
         raise ValueError(f"{name} must be a finite number, got {value!r}")
     v = float(value)
     if lo is not None and (v <= lo if strict_lo else v < lo):
@@ -352,6 +361,22 @@ def _int(value: Any, name: str, lo: int) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < lo:
         raise ValueError(f"{name} must be an integer of at least {lo}, got {value!r}")
     return int(value)
+
+
+def _over_limit(k: int, eps_q: float, w_max: float, tau_p: float | None, margin: float, given: int | None,
+                way_out: str) -> ValueError:
+    """The refusal of more than ``OFFSET_LIMIT`` offsets: the count this tau needs and the smallest tau the limit
+    serves (``tau_p`` None: the caller gave no tau, only a count)."""
+    text = f"{k} offsets is above the limit of {OFFSET_LIMIT}"
+    if given is not None:
+        text = f"offset_count {given} is above the limit of {OFFSET_LIMIT}"
+    if tau_p is not None:
+        served = (eps_q * w_max / OFFSET_LIMIT * (1 + 1e-9) + margin) * (1 + 1e-12)
+        text += (
+            f"; this tau needs {offset_count(eps_q, w_max, tau_p)} offsets, and a tau of at least {served!r} is served "
+            "by the limit"
+        )
+    return ValueError(text + way_out)
 
 
 def _slacks(dtype: np.dtype, vmin: float, vmax: float, eps: float, delta: float, n_max: int) -> tuple[float, float]:
@@ -526,13 +551,21 @@ def _offset_specs(base: Codec, x, domain: Domain, eps_q: float, w, labels, n_reg
     p, _ = base.residual_parts(base_desc, domain)
     r = x.reshape(-1).astype(np.float64) - p
     step = 2.0 * eps_q
-    j = choose(r, w, labels, n_regions, step, k, tau_p, layout=base.residual_layout(domain), choice=choice)
-    q = np.rint((r - offset_table(step, k)[j][labels]) / step).astype(np.int64)
+    written: dict[bytes, StreamSpec] = {}  # the residual streams the choice measured, so the winner is coded once
+
+    def size(codes):
+        spec = written[codes.tobytes()] = base.residual_stream(codes, domain)
+        return len(spec.data)
+
+    coded = size if base.residual_mode == "adaptive" else None  # a plain base writes one static table
+    layout = base.residual_layout(domain)
+    j = choose(r, w, labels, n_regions, step, k, tau_p, layout=layout, choice=choice, coded=coded)
+    q = np.rint((r - offset_of(step, k, j)[labels]) / step).astype(np.int64)
     data = dict(base_desc.streams)
     specs = []
     for e in base_desc.header["streams"]:
         if e["name"] == "residual":
-            spec = base.residual_stream(q, domain)
+            spec = written.get(q.tobytes()) or base.residual_stream(q, domain)
         elif e["name"] == "escapes":
             spec = StreamSpec("escapes", "escapes", "raw", 0, EscapeCoder.encode([], []))
         else:
@@ -551,6 +584,10 @@ def _offset_values(
     data = dict(description.streams)
     if data.get("base.escapes") != b"":
         raise DescriptionError("the base.escapes stream must be present and empty")
+    if k > OFFSET_LIMIT:
+        raise DescriptionError(f"offset_count {k} is above the limit of {OFFSET_LIMIT}")
+    if k == 1 and "offsets" in data:
+        raise DescriptionError("an offsets stream is present although offset_count is 1")
     p, q = base.residual_parts(base_desc, domain)
     if k > 1:
         entry = next((e for e in description.header["streams"] if e["name"] == "offsets"), None)
@@ -560,7 +597,7 @@ def _offset_values(
     else:
         j = np.zeros(n_regions, dtype=np.int64)
     step = 2.0 * eps_q
-    o = offset_table(step, k)[j][labels]
+    o = offset_of(step, k, j)[labels]
     if perturb is not None:
         p = np.asarray(perturb("p", p.copy()), dtype=np.float64)
     if device is None:
@@ -654,6 +691,7 @@ class _Wrapper(Codec):
         return "blocks" if domain.kind in ("grid", "latlon") else "leaves"
 
     def _check_header(self, description: Description, domain: Domain):
+        description.check_seal()
         h = description.header
         if h["codec"]["id"] != self.id:
             raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
@@ -738,7 +776,7 @@ class _Conserving(_Wrapper):
     @classmethod
     def _validate_own(cls, params):
         k_func = _take(params, "functionals", 1)
-        mode = _take(params, "target_prediction", None)
+        mode = _asked(_take(params, "target_prediction", None))
         out = {"functionals": k_func}
         if k_func not in (1, 3) or isinstance(k_func, bool):
             raise ValueError(f"functionals must be 1 or 3, got {k_func!r}")
@@ -755,7 +793,8 @@ class _Conserving(_Wrapper):
     @classmethod
     def _finish_params(cls, out, base_inst):
         if out["target_prediction"] is None:
-            out["target_prediction"] = "base" if getattr(type(base_inst), "bit_exact_decode", False) else "neighbors"
+            exact = getattr(type(base_inst), "bit_exact_decode", False)
+            out["target_prediction"] = _Resolved("base" if exact else "neighbors")
 
     # stage hooks ----------------------------------------------------------------------------------------------
     def _plan(self, params, domain, dtype, vmin, vmax, eps, tau, labels, kind):
@@ -950,7 +989,7 @@ class _Conserving(_Wrapper):
             params = type(self)._validate_params(self._header_params(dict(h["codec"]["params"])))
         except DescriptionError:
             raise
-        except ValueError as exc:
+        except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
         try:
@@ -1104,10 +1143,10 @@ class CertifiedCodec(_Conserving):
             raise ValueError(f"offsets must be 'auto' or one of {OFFSET_COUNTS}, got {offsets!r}")
         mechanism = _take(params, "mechanism", "auto")
         count = _take(params, "offset_count", None)
-        choice = _take(params, "offset_choice", "rate")
+        choice = _asked(_take(params, "offset_choice", None))
         if mechanism not in MECHANISMS:
             raise ValueError(f"mechanism must be one of {MECHANISMS}, got {mechanism!r}")
-        if choice not in ("rate", "smallest-error"):
+        if choice not in (None, "rate", "smallest-error"):
             raise ValueError(f"offset_choice must be 'rate' or 'smallest-error', got {choice!r}")
         if count is not None:
             count = _int(count, "offset_count", 1)
@@ -1136,21 +1175,33 @@ class CertifiedCodec(_Conserving):
             }
         return out
 
+    def __init__(self, **params: Any) -> None:
+        names = ("offset_count", "offset_choice", "target_prediction")
+        given = frozenset(n for n in names if _asked(params.get(n)) is not None)
+        super().__init__(**params)
+        self._given = given  # ``params`` holds the resolved values; which were asked for decides the mechanism
+
     @classmethod
     def _finish_params(cls, out, base_inst):
-        if out["mechanism"] == "offset":
+        named = [n for n in ("offset_count", "offset_choice") if out[n] is not None]
+        out["offset_choice"] = out["offset_choice"] or _Resolved("rate")
+        if out["mechanism"] == "offset" or named:
             why = []
+            if out["mechanism"] == "projection":
+                why.append("mechanism='projection' was asked for")
             if out["functionals"] != 1:
-                why.append("it holds one functional per region, not functionals=3")
+                why.append("they hold one functional per region, not functionals=3")
             if not base_inst.residual_grid:
                 why.append(f"the base {out['base']!r} has no residual grid")
             given = [n for n in ("beta", "anchor", "offsets") if out[n] != "auto"]
             given += [n for n in ("target_prediction", "exact_regions", "anchor_base") if out.get(n) is not None]
             if given:
-                why.append(f"it takes no parameter of the projection: {', '.join(given)}")
+                why.append(f"they take no parameter of the projection: {', '.join(given)}")
             if why:
-                raise ValueError("mechanism='offset' cannot run: " + "; ".join(why))
-            return  # target_prediction belongs to the projection
+                asked = ", ".join(named) if named else "mechanism='offset'"
+                raise ValueError(f"{asked} cannot run: the offsets are not available here: " + "; ".join(why))
+            if out["mechanism"] == "offset":
+                return  # target_prediction belongs to the projection
         super()._finish_params(out, base_inst)
         if out["offsets"] not in ("auto", 1) and not base_inst.value_grid:
             raise ValueError(
@@ -1164,9 +1215,11 @@ class CertifiedCodec(_Conserving):
         the offsets are dropped from the header and None goes back to the trials."""
         if params["mechanism"] == "auto":
             params["mechanism"] = "projection"
-            if (
+            if self._given & {"offset_count", "offset_choice"}:  # checked at construction: the offsets can run
+                params["mechanism"] = "offset"
+            elif (
                 params["functionals"] == 1 and all(params[n] == "auto" for n in ("beta", "anchor", "offsets"))
-                and self._base_codec(params).residual_grid
+                and "target_prediction" not in self._given and self._base_codec(params).residual_grid
             ):
                 plan = _Plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind, beta=0.0)
                 if (params["offset_count"] or offset_count(plan.eps_q, plan.w_max, plan.tau_p)) <= MAX_OFFSETS:
@@ -1192,6 +1245,9 @@ class CertifiedCodec(_Conserving):
             return super()._encode_one(x, domain, eps, tau, params, vmin, vmax, eps_rel, value_range, labels, kind)
         plan = self._plan(params, domain, x.dtype, vmin, vmax, eps, tau, labels, kind)
         k = params["offset_count"] or offset_count(plan.eps_q, plan.w_max, plan.tau_p)
+        if k > OFFSET_LIMIT:
+            raise _over_limit(k, plan.eps_q, plan.w_max, plan.tau_p, (plan.delta + plan.slack_int) * plan.w_max,
+                              params["offset_count"], "; mechanism='projection' serves any tau")
         base = self._base_codec(params)
         with recording_base(base, params):
             base_desc, specs = _offset_specs(
@@ -1465,6 +1521,7 @@ def recovery_inputs(description: Description, domain: Domain, *, labels=None, co
     Descriptions of ``certified`` and of its subclasses (``tesela``) qualify. A description whose base carries trained
     state needs ``codec``, the instance holding that state (the default builds one from the header, stateless).
     """
+    description.check_seal()
     h = description.header
     if codec is None:
         cls = _codec_class(h["codec"]["id"])
@@ -1472,7 +1529,10 @@ def recovery_inputs(description: Description, domain: Domain, *, labels=None, co
             raise DescriptionError(
                 f"recovery inputs exist for 'certified' and 'tesela' descriptions, not {h['codec']['id']!r}"
             )
-        codec = cls(**h["codec"]["params"])
+        try:
+            codec = cls(**h["codec"]["params"])
+        except (KeyError, ValueError) as exc:
+            raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
     elif not isinstance(codec, CertifiedCodec) or h["codec"]["id"] != codec.id:
         raise DescriptionError(f"recovery inputs of a {h['codec']['id']!r} description need a codec of that id")
     st = codec._reconstruct(description, domain, labels, None)

@@ -38,7 +38,7 @@ from teselado import tessellate as T
 from teselado.certify import CertifiedCodec
 from teselado.codecs.base import register
 from teselado.codecs.residual import check_patch_param, decode_residual, residual_codes
-from teselado.description import Description, DescriptionError, StreamSpec
+from teselado.description import Description, DescriptionError, StreamSpec, seal
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
 from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains
@@ -557,6 +557,7 @@ class TessellationCodec(LearnedCodec):
         if not prm.get("tree_guard", True):
             prm.pop("tree_guard")  # a codec without the guard writes the header of the releases before it
         prm["prefix_delta"] = float(pend["delta"])
+        desc.header = seal(h)
         desc.validate()
         rec = pend["record"]
         self._set_actual(rec, desc)
@@ -709,6 +710,7 @@ class TessellationCodec(LearnedCodec):
         return flat
 
     def _prefix_entry(self, description: Description, domain: Domain, level: int):
+        description.check_seal()
         h = description.header
         if h["codec"]["id"] != self.id:
             raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")
@@ -774,6 +776,7 @@ class TessellationCodec(LearnedCodec):
         """Arrays for the views of a description: the leaves, the leaf of every value, per leaf its quantizers, mean,
         gain and bound per prefix, and the ideal bits of each stream under its final table (their sum per stream is
         within the table overhead of ``stream_bits``)."""
+        description.check_seal()
         h = description.header
         if h["codec"]["id"] != self.id:
             raise DescriptionError(f"codec mismatch: description is {h['codec']['id']!r}, this codec is {self.id!r}")

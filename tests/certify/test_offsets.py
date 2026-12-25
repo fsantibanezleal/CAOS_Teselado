@@ -7,6 +7,7 @@ import hashlib
 
 import numpy as np
 import pytest
+from conftest import resealed
 from helpers import integral_errors, mesh_domain, power_law_field, region_weights
 
 import teselado.certify as certify
@@ -72,7 +73,7 @@ def _with_params(desc, **changes):
             header["codec"]["params"].pop(k, None)
         else:
             header["codec"]["params"][k] = v
-    return Description(header, list(desc.streams))
+    return resealed(header, desc.streams)
 
 
 def _names(desc):
@@ -249,7 +250,7 @@ def test_missing_or_corrupt_offsets_stream_is_refused():
     header["streams"] = [e for e in header["streams"] if e["name"] != "offsets"]
     header["prefixes"] = []
     with pytest.raises(DescriptionError):
-        codec.decode(Description(header, [(n, d) for n, d in desc.streams if n != "offsets"]), dom)
+        codec.decode(resealed(header, [(n, d) for n, d in desc.streams if n != "offsets"]), dom)
     # a symbol outside 0..K-1
     bad = [(n, d) for n, d in desc.streams]
     k = next(i for i, (n, _) in enumerate(bad) if n == "offsets")
@@ -261,7 +262,7 @@ def test_missing_or_corrupt_offsets_stream_is_refused():
         if e["name"] == "offsets":
             e["length"] = len(bad[k][1])
     with pytest.raises(DescriptionError, match="offsets"):
-        codec.decode(Description(header2, bad), dom)
+        codec.decode(resealed(header2, bad), dom)
 
 
 # the invariants -----------------------------------------------------------------------------------------------------

@@ -237,8 +237,8 @@ Both printed ratios are at most 1.0 by construction, and the encoder raises `Run
 baselines are registered under `lsq-projection` (keeps the integrals, may break the pointwise bound) and `tightened-bound`
 (keeps both by shrinking the bound, at a larger rate). Two published methods that hold both are registered too:
 `running-budget`, which gives every value the bound that the remaining error budget of its region allows (Jiao et al.,
-doi:10.14778/3574245.3574255; parameters `level_base` 2.0 and `early_share` 1.0 or 2.0), and `restore`, which runs a base
-codec and then stores source values exactly in every region out of tolerance (QPET, doi:10.14778/3742728.3742739;
+doi:10.14778/3574245.3574255; parameters `level_base` 2.0, `early_share` 1.0 or 2.0, and `tighten`, the search of its
+global bound), and `restore`, which runs a base codec and then stores source values exactly in every region out of tolerance (QPET, doi:10.14778/3742728.3742739;
 parameters `base`, `base_params` and `tighten`). What differs from the papers is in [codecs.md](codecs.md).
 Compare them on your field before choosing:
 
@@ -262,7 +262,7 @@ for cid in ("certified", "tightened-bound", "running-budget", "restore", "lsq-pr
 
 Options of `certified`: `mechanism` (`"auto"`, `"offset"`, `"projection"`; see [codecs.md](codecs.md)), `offset_count`
 and `offset_choice` (the offset mechanism), and for the projection `beta` (a number, or `"auto"`), `anchor` (`"none"`, `"means"`, `"auto"`; use `"means"` or `"auto"` on a
-field with a near-constant background; giving any of `beta`, `anchor` or `offsets` selects the projection), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
+field with a near-constant background; giving any of `beta`, `anchor`, `offsets` or `target_prediction` selects the projection), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
 a base such as `lorenzo`), `regions` (`blocks`, `leaves`, `given` with `labels=`), `block`, `functionals`
 (1, or 3 to keep two moments as well), `base` and `base_params` (any registered codec; a base that carries a trained state
 is passed to `with_base`, as in section 6).

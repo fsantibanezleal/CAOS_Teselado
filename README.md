@@ -146,7 +146,7 @@ The residual of a field of The Well (CC BY 4.0), its class map and the bytes of 
   refinement, an automatic box share, a mean-anchored base and region grid offsets.
 * The residual of the codecs with a residual grid coded plain or adaptive (differences and entropy classes on a pruned
   tree).
-* Decoder platforms of the certified recovery: numpy reference, and torch on CPU and CUDA in float64 for the projection.
+* Decoder platforms of the certified recovery: numpy reference, and torch on CPU and CUDA in float64 for the projection and the offsets.
 * Bound-targeted tessellation by optimal tree pruning on the estimated coded bits, with a guard that also codes every fixed
   tree of the patch range and keeps the fewest payload bits, certified bounds per patch and prefix and truncatable
   descriptions.

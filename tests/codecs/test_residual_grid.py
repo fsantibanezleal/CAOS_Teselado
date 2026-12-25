@@ -117,5 +117,6 @@ def test_the_projection_writes_what_the_branch_base_wrote_plus_the_mechanism(nam
     head = {**new.header, "codec": {**new.header["codec"], "params": dict(new.header["codec"]["params"])}}
     assert head["codec"]["params"].pop("mechanism") == "projection"
     head["codec"]["engine_version"] = old.header["codec"]["engine_version"]
+    del head["crc32"]  # the seal of the header came after the release that wrote the pinned description
     assert head == old.header
     assert new.streams == old.streams

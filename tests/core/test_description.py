@@ -250,6 +250,7 @@ def test_every_single_bit_flip_in_the_streams_of_a_real_description_is_detected(
 
 def test_a_header_without_crc32_still_reads():
     h = copy.deepcopy(_desc().header)
+    del h["crc32"]  # a header written before 1.2.0 has no seal either
     for s in h["streams"]:
         del s["crc32"]
     body = b"\x01" * 10 + b"\x02" * 6

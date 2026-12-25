@@ -244,15 +244,15 @@ Notes on the learned codecs:
 | `tesela` | `certified` with `tessellation` as the base; the network state lives in the base (`fit`, `init_untrained`, `load_state`, `save_state`, `with_base`) | as `certified`, `base` `tessellation`, `target_prediction` `neighbors` | as `certified`, base streams `base.tree`, ... |
 | `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $r_k/W_k$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
 | `tightened-bound` | The base codec at `min(eps, (tau - delta W_max) / W_max)`; the pointwise bound alone implies every region integral within `tau`; no side streams | `base`, `base_params`, `regions`, `block`, `delta` | `base.<stream>`... |
-| `running-budget` | Every value gets the bound that the remaining budget of its region allows; the level of the bound is coded ([below](#running-budget)) | `level_base` 2.0, `early_share` 1.0, `regions`, `block`, `delta` | `levels`, `residual` |
+| `running-budget` | Every value gets the bound that the remaining budget of its region allows; the level of the bound is coded ([below](#running-budget)) | `level_base` 2.0, `early_share` 1.0, `tighten` `"auto"`, `regions`, `block`, `delta` | `levels`, `residual` |
 | `restore` | The base codec at a finer bound, then source values stored exactly in every region out of tolerance ([below](#restore)) | `base` `lorenzo`, `base_params`, `tighten` `"auto"`, `regions`, `block`, `delta` | `base.<stream>`..., `restored` |
 
 ### The two mechanisms of `certified`
 
 `mechanism` is `"auto"` (default), `"offset"` or `"projection"`, and the header records the one taken (a header without
 it is a projection, so descriptions of earlier releases decode unchanged). `"auto"` takes the projection when
-`functionals` is 3, when the base has no residual grid, when the offset count exceeds 4096, or when `beta`, `anchor` or
-`offsets` is given a value other than `"auto"`; the offsets otherwise. `"offset"` asked where it cannot run raises
+`functionals` is 3, when the base has no residual grid, when the offset count exceeds 4096, or when `beta`, `anchor`,
+`offsets` or `target_prediction` is given (see below); the offsets otherwise. `"offset"` asked where it cannot run raises
 `ValueError` saying why.
 
 With the offsets the base runs at `eps_q = eps - delta - slack` and every region takes one of `K` offsets
@@ -263,18 +263,32 @@ With the offsets the base runs at `eps_q = eps - delta - slack` and every region
 `offset_count` replaces `K` (a smaller one that leaves a region without a conserving offset raises `ValueError` naming
 the region and the count); `offset_choice` is `"rate"` (the conserving offset that codes cheapest) or
 `"smallest-error"` (the one with the smallest region error). Both are encoder decisions: the decoder reads only `K` and
-the indices. The `"rate"` choice also measures every region on its conserving offset closest to the centre of the grid
-and keeps that assignment unless its own passes code in fewer bytes; where the centre offset (zero) conserves every
-region, the payload is therefore never above that of the base at `eps_q` plus a constant offsets stream.
+the indices. The `"rate"` choice ends by measuring three assignments with the coder the base writes its residual with,
+offsets stream included, and keeps the smallest: every region on its conserving offset closest to the centre of the grid,
+every region on its smallest error, and the best one of its own passes. So, for any base with a residual grid and either
+residual coding: where the centre offset (zero) conserves every region, the payload is never above that of the base at
+`eps_q` plus a constant offsets stream; and `"rate"` never writes more payload than `"smallest-error"`.
 
 `offset-grid` (parameters `base`, `base_params`, `regions`, `block`, `delta`, `offset_count`) codes the same way with
 the offsets chosen for rate alone and no tolerance: the description has no conservation record and only the pointwise
 bound holds. With `offset_count` none it needs `tau` and takes the count `certified` would, so the two differ only in the
 constraint.
 
-Two parameters do not select a mechanism. `target_prediction` belongs to the projection, but giving it alone does not
-select it: with `mechanism="auto"` the offsets are taken and it has no effect. `offset_count` and `offset_choice` belong
-to the offsets: under the projection they have no effect and its header does not record them.
+Which mechanism a parameter belongs to, and what naming it does:
+
+* `beta`, `anchor`, `offsets` (a value other than `"auto"`) and `target_prediction` belong to the projection: under
+  `"auto"` any of them selects it, `target_prediction` given alone too. `"offset"` refuses them.
+* `offset_count` and `offset_choice` belong to the offsets: under `"auto"` an explicit one selects the offsets, whatever
+  the count up to the limit. Given together with any of `beta`, `anchor`, `offsets` or `target_prediction`, with
+  `functionals=3`, over a base without a residual grid or with `mechanism="projection"`, they raise `ValueError` naming
+  them.
+* No encoder writes, and no decoder reads, more than 65536 offsets. A count above that, given or computed from `tau`,
+  raises `ValueError` with the count this `tau` needs and the smallest `tau` the limit serves; the projection serves any
+  `tau`. `"auto"` takes the projection above 4096 offsets when neither offset parameter was given.
+* `running-budget` refuses `base_params` other than those its header records, and `offset-grid` refuses `tau` together
+  with `offset_count` (it takes `tau` only to set the count).
+* Numbers (`tau`, `delta`, `beta`, `tighten`) may be any real number, a numpy scalar such as `np.float32` included; the
+  header records `float(value)`.
 
 ### Parameters of the projection
 
@@ -299,15 +313,26 @@ Jiao, Di, Guo, Zhao, Tian, Tao, Liang and Cappello, PVLDB 16(4):697-710, Section
 doi:10.14778/3574245.3574255. Values are visited in C order on grids and along `point_order(domain)` on meshes and point
 clouds, and predicted by the first-order Lorenzo predictor of the values already decoded (zero outside the domain). With
 `e_k` the sum of `w (v - u)` over the values of region k already visited, the bound of a value is
-`b = (tau_p - |e_k|) / (remaining weight of k, this value included)`, cut to `eps'` and rounded down to a level
-`eps' level_base**-m`. The integer `m` goes to the stream `levels`, `q = rint((u - p) / (2 b))` to the stream `residual`
+`b = (tau_p - |e_k|) / (remaining weight of k, this value included)`, cut to the global bound `eps' / 2**g` (`tighten`,
+below) and rounded down to a level `(eps' / 2**g) level_base**-m`. The integer `m` goes to the stream `levels`, `q = rint((u - p) / (2 b))` to the stream `residual`
 (both `ans-static`), and `v = p + 2 b q`. There is no `escapes` stream.
 
 * Parameters: `level_base` = 2.0 (any number above 1; the authors use 2); `early_share` = 1.0, the rule of the paper, or
   2.0, which doubles `b` while more than half of the region's weight remains (the rule of the authors' plain-average
-  class). `base` is not used: a base other than the default is refused.
+  class). `base` is not used: a base other than the default is refused, and so are `base_params` other than the default.
+* `tighten` is the global bound, which Section 5.1 of the paper sets by halving it until the compression ratio drops, on a
+  sample. Here `"auto"` (default) encodes at g = 0, 1, ..., 8 on the whole field, and further when `tau` is small, up to the
+  first g with `eps' / 2**g <= tau_p / W_max` (there no value needs a level, and a larger g only refines). It keeps the fewest
+  payload bits, a tie keeping the smaller g, so the result is never larger than without the halvings; a number g (0 to 52) fixes it. The
+  header records g and the decoder starts its levels at `eps' / 2**g`. A g whose bound is at or below the arithmetic
+  floor, or too fine for float64, is skipped under `"auto"` and refused when it was asked for.
 * Why both hold: `|v - u| <= b <= eps'`; and `|e_k| <= tau_p` stays true from one value to the next, because a value of
   weight `w` adds at most `w b` and `w` is at most the remaining weight.
+* The arithmetic floor: a bound under the rounding slack of the source dtype and of float arithmetic is raised to it,
+  which the induction does not cover. When some accumulated error then ends above `tau_p`, the sweep is run again with the
+  budget `tau_p - floor W_max`: with bounds raised to the floor, `|e_k| <= budget + floor (weight visited)`, so it ends
+  within `tau_p`. When that budget is not positive, `tau` is too close to the arithmetic guards for this method and
+  `ValueError` says which `tau` would do. The decoder does not change.
 
 What differs from the paper:
 
@@ -315,26 +340,27 @@ What differs from the paper:
   end at three times its tolerance.
 * Weights: the paper states unit weights; here the error is the weighted sum and the count of remaining values is the
   remaining weight. A region is a block of the domain (or a leaf, or a given label), not a block of the compressor.
-* The bound of a value that the budget drives below the arithmetic slack is that slack, which the margin of `tau_p`
-  absorbs; no value is stored losslessly.
+* A value that the budget drives below the arithmetic floor gets that floor, as described above; no value is stored
+  losslessly.
 * With `early_share` 2.0 the bound is doubled only for a value that weighs less than half of what remains. The authors'
   class doubles also when two values or one are left, where the budget would be spent or exceeded.
-* The interpolation predictor of the authors' compressor, their entropy coder and their sampling search of the global
-  bound are not used.
+* The interpolation predictor of the authors' compressor and their entropy coder are not used. The levels are coded as
+  one sequence without context, as the authors do.
 
-The defaults are the paper's rule and are not the cheapest setting on every field: compare `early_share` 2.0 and a
-smaller `level_base` on yours.
+`early_share` 1.0 is the paper's rule, and 2.0 was cheaper on every validation field we measured; compare it, and a
+smaller `level_base`, on yours.
 
 ### `restore`
 
 Where the running budget bounds each value as it goes, this one checks afterwards: QPET,
-arXiv:2412.02799, PVLDB 18(8):2440-2453, Section 5.4 and Algorithm 4, doi:10.14778/3742728.3742739. The base codec runs
+arXiv:2412.02799, PVLDB 18(8):2440-2453, Section 5.4, doi:10.14778/3742728.3742739. The base codec runs
 at `eps_b`; then in every region whose integral is out of `tau_p` the source values are stored exactly, one by one, those
 that contribute most to the excess first, until it is inside. The values go to the stream `restored`, with the layout of
 the escape coder (delta-coded indices, then the raw source values).
 
 * Parameters: `base` (default `lorenzo`) and `base_params`; `tighten`: `"auto"` (default) tries `eps_b = eps' / 2**g`
-  for g = 0 to 8 in steps of 1/2 and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52)
+  for g = 0 to 8 in steps of 1/2, and further when `tau` is small, up to the first g with `eps_b <= tau_p / W_max` (there no
+  region needs a stored value), and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52)
   fixes it. The header records g. The size is a jagged function of the bound, because which regions fall out of
   tolerance changes with it, so the search takes half steps. A value the base already holds exactly, an escape among them, is never stored again.
 
