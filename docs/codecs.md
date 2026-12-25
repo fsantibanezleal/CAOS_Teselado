@@ -321,8 +321,9 @@ below) and rounded down to a level `(eps' / 2**g) level_base**-m`. The integer `
   2.0, which doubles `b` while more than half of the region's weight remains (the rule of the authors' plain-average
   class). `base` is not used: a base other than the default is refused, and so are `base_params` other than the default.
 * `tighten` is the global bound, which Section 5.1 of the paper sets by halving it until the compression ratio drops, on a
-  sample. Here `"auto"` (default) encodes at g = 0, 1, ..., 8 on the whole field and keeps the fewest payload bits, a tie
-  keeping the smaller g, so the result is never larger than without the halvings; a number g (0 to 52) fixes it. The
+  sample. Here `"auto"` (default) encodes at g = 0, 1, ..., 8 on the whole field, and further when `tau` is small, up to the
+  first g with `eps' / 2**g <= tau_p / W_max` (there no value needs a level, and a larger g only refines). It keeps the fewest
+  payload bits, a tie keeping the smaller g, so the result is never larger than without the halvings; a number g (0 to 52) fixes it. The
   header records g and the decoder starts its levels at `eps' / 2**g`. A g whose bound is at or below the arithmetic
   floor, or too fine for float64, is skipped under `"auto"` and refused when it was asked for.
 * Why both hold: `|v - u| <= b <= eps'`; and `|e_k| <= tau_p` stays true from one value to the next, because a value of
@@ -358,7 +359,8 @@ that contribute most to the excess first, until it is inside. The values go to t
 the escape coder (delta-coded indices, then the raw source values).
 
 * Parameters: `base` (default `lorenzo`) and `base_params`; `tighten`: `"auto"` (default) tries `eps_b = eps' / 2**g`
-  for g = 0 to 8 in steps of 1/2 and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52)
+  for g = 0 to 8 in steps of 1/2, and further when `tau` is small, up to the first g with `eps_b <= tau_p / W_max` (there no
+  region needs a stored value), and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52)
   fixes it. The header records g. The size is a jagged function of the bound, because which regions fall out of
   tolerance changes with it, so the search takes half steps. A value the base already holds exactly, an escape among them, is never stored again.
 

@@ -12,6 +12,7 @@ from helpers import assert_both
 from teselado.certify import _default_delta, _slacks
 from teselado.codecs import get
 from teselado.domain import Domain
+from teselado.entropy import decode_ints
 from teselado.tree import point_order
 
 # sha256 of the levels and residual streams written before the global bound became a parameter (block 8, eps 0.01,
@@ -44,6 +45,34 @@ def test_tighten_zero_writes_the_streams_written_before_the_search(name, early):
     got = hashlib.sha256(desc.stream("levels") + desc.stream("residual")).hexdigest()
     assert got == BEFORE[(name, early)]
     assert desc.header["codec"]["params"]["tighten"] == 0
+
+
+@pytest.mark.parametrize("codec", ["running-budget", "restore"])
+def test_the_search_reaches_the_bound_at_which_the_integrals_hold_by_themselves(codec):
+    """At ``eps' / 2**g <= tau_p / W_max`` no value needs a level and no region a restored value, so the search runs at
+    least that far however small tau is, and never stops before g = 8."""
+    x, dom = _fixture("grid-f64")
+    small, seen = TAU / 40, []
+    c = get(codec, block=8, delta=1e-10)
+    plan, eps_q = c._prepare(x, dom, EPS, small, None, None, None)[4:]
+    need = eps_q * plan.w_max / plan.tau_p
+    grid = c._search(plan, eps_q)
+    assert grid[-1] > 8 and 2.0 ** grid[-1] >= need > 2.0 ** grid[-2]
+    assert c._search(*c._prepare(x, dom, EPS, TAU, None, None, None)[4:])[-1] == 8
+    for g in grid:
+        d = get(codec, block=8, delta=1e-10, tighten=g).encode(x, dom, EPS, tau=small)
+        seen.append(d.payload_bits)
+    auto = c.encode(x, dom, EPS, tau=small)
+    assert auto.payload_bits == min(seen) and auto.header["codec"]["params"]["tighten"] == grid[seen.index(min(seen))]
+    if codec == "running-budget":  # stopping at 8 would keep a larger payload here
+        assert min(seen) < min(seen[: grid.index(8) + 1])
+    assert_both(x, c.decode(auto, dom), dom, EPS, small, block=8)
+    side = "levels" if codec == "running-budget" else "restored"
+    last = get(codec, block=8, delta=1e-10, tighten=grid[-1]).encode(x, dom, EPS, tau=small)
+    if codec == "restore":
+        assert last.stream(side) == b""
+    else:
+        assert not decode_ints(last.stream(side), x.size).any()
 
 
 @pytest.mark.parametrize("name", ["grid-f64", "grid-f32", "cloud"])

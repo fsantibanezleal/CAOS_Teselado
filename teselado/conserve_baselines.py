@@ -172,7 +172,16 @@ def _verify_both(plan: _Plan, x: np.ndarray, decoded: np.ndarray, eps: float, ta
 
 
 class _Regional(_Wrapper):
-    """Shared by the two published methods: the inputs, the plan, the reduced bound and the header."""
+    """Shared by the two published methods: the inputs, the plan, the reduced bound, the search and the header."""
+
+    PER_HALVING = 1  # the steps of the search in one halving of the global bound
+
+    def _search(self, plan, eps_q: float) -> tuple[float, ...]:
+        """The exponents g that ``tighten="auto"`` tries: from 0 to 8, and past 8 up to the first at which
+        ``eps' / 2**g <= tau_p / W_max``. There no region can leave its tolerance, so a larger g only refines."""
+        need = math.ceil(self.PER_HALVING * math.log2(max(eps_q * plan.w_max / plan.tau_p, 1.0)))
+        last = max(8 * self.PER_HALVING, min(need, 52 * self.PER_HALVING))
+        return tuple(i / self.PER_HALVING for i in range(last + 1))
 
     def _prepare(self, values, domain, eps, tau, delta, value_range, labels):
         """(source field, eps, tau, params, plan, the bound left for the reconstruction)."""
@@ -294,7 +303,8 @@ class RunningBudgetCodec(_Regional):
 
     ``tighten`` sets the global bound of Section 5.1 of the paper, as in ``restore``: every bound is cut to
     ``eps' / 2**g`` instead of ``eps'`` and the levels count down from that. ``"auto"`` (default) encodes at
-    g = 0, 1, ..., 8 and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52) fixes it.
+    g = 0, 1, ..., 8, and further when tau is small, up to the first g with ``eps' / 2**g <= tau_p / W_max`` (there no
+    value needs a level), and keeps the fewest payload bits, a tie keeping the smaller g; a number g (0 to 52) fixes it.
     The header records g. The paper halves the global bound on a sample until the ratio drops; here the halvings are
     tried on the whole field, so the result is never larger than without them. A g whose bound is at or below the
     arithmetic floor, or too fine for float64, is skipped by ``"auto"`` and refused when it was asked for.
@@ -313,7 +323,6 @@ class RunningBudgetCodec(_Regional):
     """
 
     id = "running-budget"
-    AUTO = tuple(range(9))
 
     @classmethod
     def _validate_own(cls, params):
@@ -393,7 +402,7 @@ class RunningBudgetCodec(_Regional):
 
         auto = params["tighten"] == "auto"
         best = refused = close = None  # ``close``: tau at the guards, the refusal that says what to change
-        for g in self.AUTO if auto else (params["tighten"],):
+        for g in self._search(plan, eps_q) if auto else (params["tighten"],):
             top = eps_q * 2.0**-g
             try:
                 if not top > floor:
@@ -486,15 +495,17 @@ class RestoreCodec(_Regional):
     within tolerance, so both guarantees hold.
 
     Parameters: ``base`` (default ``lorenzo``) and ``base_params``; ``tighten``: ``"auto"`` (default) tries
-    ``eps_b = eps' / 2**g`` for g = 0, 1/2, ..., 8 and keeps the fewest payload bits, a tie keeping the smaller g; a
-    number g (0 to 52) fixes it. The header records g. ``regions``, ``block``, ``delta``. The size is a jagged function
-    of the bound, because which regions fall out of tolerance changes with it, so the search takes half steps.
+    ``eps_b = eps' / 2**g`` for g = 0, 1/2, ..., 8, and further when tau is small, up to the first g with
+    ``eps_b <= tau_p / W_max`` (there no region needs a stored value), and keeps the fewest payload bits, a tie keeping
+    the smaller g; a number g (0 to 52) fixes it. The header records g. ``regions``, ``block``, ``delta``. The size is a
+    jagged function of the bound, because which regions fall out of tolerance changes with it, so the search takes half
+    steps.
 
     Streams: the base's, then ``restored`` with the layout of ``EscapeCoder`` (empty when no region is restored).
     """
 
     id = "restore"
-    AUTO = tuple(g / 2 for g in range(17))
+    PER_HALVING = 2
 
     @classmethod
     def _validate_own(cls, params):
@@ -513,7 +524,7 @@ class RestoreCodec(_Regional):
         xf = flat.astype(np.float64)
         auto = params["tighten"] == "auto"
         best = refused = None
-        for g in self.AUTO if auto else (params["tighten"],):
+        for g in self._search(plan, eps_q) if auto else (params["tighten"],):
             trial = {**params, "tighten": g}
             try:
                 with recording_base(base, trial):
