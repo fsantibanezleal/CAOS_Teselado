@@ -143,7 +143,9 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
   machines: torch rounds differently across platforms, and a pinned hash recorded on Windows failed on the Linux runners
   ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)). The tests that pin such a hash carry a platform key
   `(sys.platform, platform.machine(), torch.__version__)` and skip elsewhere.
-* The torch thread count enters the pinned hashes: the learned tests set 2 threads (`tests/learned/conftest.py`).
+* The torch thread count enters the pinned hashes: the learned tests set 2 threads (`tests/learned/conftest.py`). The
+  fitted state of `patch-pca` comes from LAPACK's SVD, whose last bit moves with the number of BLAS threads (1.1e-16 of a
+  unit vector, measured with 1 to 16 threads): fit it once and distribute the state.
 * The Legendre codec orthonormalizes its basis by modified Gram-Schmidt run twice in a fixed column order (not LAPACK QR),
   so the signs of the columns are fixed by construction and the encoder and the decoder agree on any platform.
 * Domain hashes cover stored data only, never a value derived through the platform's math library.

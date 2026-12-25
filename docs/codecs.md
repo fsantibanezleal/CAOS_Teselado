@@ -48,7 +48,8 @@ and `tests/codecs/test_patch_codecs.py` assert it on their 2D fields.
 Dual quantization, `q = rint(x / (2 eps))` as int64 (it raises `ValueError` beyond $2^{52}$, a bound too fine for float64),
 then the first difference along every axis (the Lorenzo predictor by inclusion-exclusion in 1D, 2D and 3D, exact in int64).
 Meshes and point clouds are scanned in `point_order(domain)` (Morton order) and use the 1D form. Decoding is a cumulative
-sum along each axis. Reference 1 of [references.md](references.md).
+sum along each axis. The predictor is that of reference 52 of [references.md](references.md), the quantization before the
+prediction that of reference 53, the error-bounded structure that of reference 1.
 
 * Parameters: `order` = 1 (the only value).
 * `value_grid = True`: every value it does not escape decodes to exactly $2\varepsilon\operatorname{rint}(x / 2\varepsilon)$, which is what lets the projection of `certified` shift its grid per region (`offsets`).

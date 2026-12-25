@@ -4,7 +4,7 @@ Every reference below is a published work that a method, a coder, a network comp
 `teselado` rests on. Each entry has a short description of what the work contributes, in our words, and its identifier
 (DOI or arXiv id). Titles, authors and venues were checked against the arXiv API, Crossref and the publisher's PDF on
 2026-12-22; entries 30 to 51 were checked against the arXiv API, Crossref, the publisher's or the author's copy and the
-project pages on 2026-12-24.
+project pages on 2026-12-24, entries 52 and 53 against Crossref on the same day.
 
 The list is grouped by the part of the package it supports. The theory pages cite these entries by author and year:
 [certified recovery](certified_recovery_theory.md), [tessellation](tessellation_theory.md), [codecs](codecs.md).
@@ -15,8 +15,8 @@ The list is grouped by the part of the package it supports. The theory pages cit
    Multidimensional Prediction and Error-Controlled Quantization.* IEEE IPDPS 2017. arXiv:1706.03791,
    https://arxiv.org/abs/1706.03791. Predicts each value from already decoded neighbours and quantizes the prediction
    residual into bins of width 2 eps, which makes the pointwise error at most eps because the encoder and the decoder
-   predict from the same numbers. The `lorenzo` codec and the dual quantization of `teselado.quantize` follow this
-   structure.
+   predict from the same numbers. The `lorenzo` codec follows this structure with the predictor of entry 52 and quantizes
+   the values before it predicts, as entry 53 does.
 2. Liang, Zhao, Di, Li, Underwood, Gok et al. (2022). *SZ3: A Modular Framework for Composing Prediction-Based
    Error-Bounded Lossy Compressors.* IEEE Transactions on Big Data. arXiv:2111.02925, https://arxiv.org/abs/2111.02925.
    Composes a preprocessor, a predictor (Lorenzo or interpolation), a quantizer, an encoder and a lossless stage. The
@@ -194,6 +194,16 @@ The list is grouped by the part of the package it supports. The theory pages cit
 51. Yang, Di, Zhang, Li, Li, Huang et al. (2025). *IPComp: Interpolation Based Progressive Lossy Compression for
     Scientific Applications.* HPDC '25, 1-14. DOI 10.1145/3731545.3731578. Bit planes loaded level by level, with a proven
     bound on the error of those not loaded.
+
+## Origin of the predictor and of dual quantization
+
+52. Ibarria, Lindstrom, Rossignac and Szymczak (2003). *Out-of-core Compression and Decompression of Large n-dimensional
+    Scalar Fields.* Computer Graphics Forum 22(3):343-348. DOI 10.1111/1467-8659.00681. The Lorenzo predictor: a value
+    predicted from the other corners of its unit cube, the differences the `lorenzo` codec takes along every axis.
+53. Tian, Di, Zhao, Rivera, Fulp, Underwood et al. (2020). *cuSZ: An Efficient GPU-Based Error-Bounded Lossy Compression
+    Framework for Scientific Data.* PACT '20. DOI 10.1145/3410463.3414624, arXiv:2007.09625. Dual quantization: the
+    values are rounded to multiples of 2 eps first and predicted as integers after, so that no prediction waits for a
+    reconstructed value. `teselado.quantize.dual_quantize` is its first step.
 
 ## Sources of this page
 
