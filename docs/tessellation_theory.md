@@ -182,6 +182,13 @@ For `tesela` the prefix decode is the base's prediction, without recovery (`Cert
 offsets the `offsets` stream is last, so the base's prefixes are unchanged; under the projection an `anchor` stream leads,
 so each prefix needs one stream more and its bits grow by the anchor's.
 
+A coarse reading with a stated error is established for error-bounded compressors: bit planes of a multilevel decomposition
+read under successive bounds (reference 48) and that control carried to derived quantities (reference 50), a sum of
+components over any error-bounded compressor (reference 49), and a proven bound on the bit planes not loaded (reference 51).
+There the statement is one number for the field and what is cut is the precision of coefficients or residuals. Here the cut is
+in the learned symbols of a tiling and the bound is measured and stored for every leaf, so it also says where the coarse field
+is good; no claim is made that these prefixes cost fewer bits than those compressors at the same error.
+
 With the adaptive residual most trees measured store no quantizer (section 9.1). Such a description has no `symbols.q`
 stream and one prefix, whose prediction is the patch means alone. To keep symbols, and so prefixes, encode with
 `residual_coding="plain"` or with `adapt_levels=False` and `fixed_levels`.
@@ -296,7 +303,9 @@ the training record (`val_rel_l2` against `val_rel_l2_mean`, see [training.md](t
 Measured by the authors with release 0.01.004, trained models, 4 validation fields a case, median payload bits over those of
 plain `lorenzo` at the same bound (fractions of the range). `set-field` is the best of its three patch sizes. The last column
 counts the descriptions that keep at least one learned quantizer level. Every value is within the bound (checked by decode).
-No integral is asked here.
+No integral is asked here. The fields are those at the positions `linspace(L // 8, L - 1, 4)`, rounded down, of the list of
+the L validation fields of each case, in the order of the split manifests of the product
+(`data/splits/` of [CAOS_Tesela](https://github.com/fsantibanezleal/CAOS_Tesela)).
 
 | Case | eps | `lorenzo` adaptive | `tessellation` adaptive | `tessellation` plain | `set-field` adaptive | `set-field` plain | trees with a learned symbol, adaptive / plain |
 |---|---|---|---|---|---|---|---|

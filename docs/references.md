@@ -3,7 +3,7 @@
 Every reference below is a published work that a method, a coder, a network component or a measurement protocol of
 `teselado` rests on. Each entry has a short description of what the work contributes, in our words, and its identifier
 (DOI or arXiv id). Titles, authors and venues were checked against the arXiv API, Crossref and the publisher's PDF on
-2026-12-22; entries 30 to 47 were checked against the arXiv API, Crossref, the publisher's or the author's copy and the
+2026-12-22; entries 30 to 51 were checked against the arXiv API, Crossref, the publisher's or the author's copy and the
 project pages on 2026-12-24.
 
 The list is grouped by the part of the package it supports. The theory pages cite these entries by author and year:
@@ -162,9 +162,9 @@ The list is grouped by the part of the package it supports. The theory pages cit
 
 ## Coding of residual symbols
 
-41. Matsuda and co-authors (2005). *Lossless Image Coding Using Minimum-Rate Predictors.* Software page, version 0.5,
-    https://www.rs.tus.ac.jp/matsuda-lab/matsuda/mrp/index.html. A class per quadtree leaf, chosen and re-fitted on
-    coded bits.
+41. Matsuda, Ozaki, Umezu and Itoh (2005). *Lossless Coding Using Variable Block-Size Adaptive Prediction Optimized for
+    Each Image.* EUSIPCO 2005. DOI 10.5281/zenodo.38993. A class per quadtree leaf, chosen and re-fitted on coded bits.
+    The authors' software: https://www.rs.tus.ac.jp/matsuda-lab/matsuda/mrp/index.html.
 42. Chou, Lookabaugh and Gray (1989). *Optimal pruning with applications to tree-structured source coding and
     modeling.* IEEE Transactions on Information Theory 35(2):299-315. DOI 10.1109/18.32124. Pruning a tree under a rate.
 43. Chou, Lookabaugh and Gray (1989). *Entropy-constrained vector quantization.* IEEE Transactions on Acoustics, Speech,
@@ -172,18 +172,32 @@ The list is grouped by the part of the package it supports. The theory pages cit
 44. Jian, Di, Liu, Zhao, Liang, Xu et al. (2024). *CliZ: Optimizing Lossy Compression for Climate Datasets with
     Adaptive Fine-tuned Data Prediction.* IEEE IPDPS 2024, 417-429. DOI 10.1109/IPDPS57955.2024.00044. Two Huffman
     trees and a map of horizontal positions for climate fields.
-45. *Specification for WebP Lossless Bitstream.*
-    https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification. A tile map that picks one of
-    several prefix codes.
+45. Zern, Massimino and Alakuijala (2024). *WebP Image Format.* RFC 9649. DOI 10.17487/RFC9649. Its lossless bitstream
+    has a tile map that picks one of several prefix codes.
 46. Wu and Memon (1997). *Context-based, adaptive, lossless image coding.* IEEE Transactions on Communications
     45(4):437-444. DOI 10.1109/26.585919. CALIC: the model of each value chosen from decoded neighbours.
 47. Zhu, Ranka and Rangarajan (2026). *Residual Modeling for High-Fidelity Learned Compression of Scientific Data.*
     arXiv:2606.05389, https://arxiv.org/abs/2606.05389. Differences of a learned compressor's quantized residual, under
     a block error target.
 
+## Progressive retrieval under an error bound
+
+48. Liang, Gong, Chen, Whitney, Wan, Liu et al. (2021). *Error-Controlled, Progressive, and Adaptable Retrieval of
+    Scientific Data with Multilevel Decomposition.* SC '21, 1-13. DOI 10.1145/3458817.3476179. Bit planes of a multilevel
+    decomposition, read in increments that meet successive error bounds.
+49. Magri and Lindstrom (2023). *A General Framework for Progressive Data Compression and Retrieval.* IEEE Transactions on
+    Visualization and Computer Graphics. DOI 10.1109/TVCG.2023.3327186, arXiv:2308.11759. A sum of components, each coding
+    at a smaller tolerance what the previous ones left, over any error-bounded compressor.
+50. Wu, Gong, Chen, Liu, Podhorszki, Liang and Klasky (2024). *Error-Controlled Progressive Retrieval of Scientific Data
+    under Derivable Quantities of Interest.* SC24, 1-16. DOI 10.1109/SC41406.2024.00092. The control extended to
+    quantities derived from the values.
+51. Yang, Di, Zhang, Li, Li, Huang et al. (2025). *IPComp: Interpolation Based Progressive Lossy Compression for
+    Scientific Applications.* HPDC '25, 1-14. DOI 10.1145/3731545.3731578. Bit planes loaded level by level, with a proven
+    bound on the error of those not loaded.
+
 ## Sources of this page
 
 The identifiers are those of the research behind the product (https://github.com/fsantibanezleal/CAOS_Tesela) on
 established codecs, learned codecs, geometry and constraints, and the executive context (2026-12-18). The bibliographic
-records were resolved against the arXiv API, Crossref and, for entry 10, the PVLDB PDF on 2026-12-22. Entries 30 to 47 are those of the research on
-conserving quantization and on the coding of residual symbols, checked on 2026-12-24.
+records were resolved against the arXiv API, Crossref and, for entry 10, the PVLDB PDF on 2026-12-22. Entries 30 to 51 are those of the research on
+conserving quantization, on the coding of residual symbols and on progressive retrieval, checked on 2026-12-24.
