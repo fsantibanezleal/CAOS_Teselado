@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import smooth_field
+from field_helpers import smooth_field
 from helpers import integral_errors, mesh_domain, power_law_field, region_weights
 
 import teselado.certify as certify

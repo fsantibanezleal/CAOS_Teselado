@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from conftest import smooth_field
+from field_helpers import smooth_field
 
 from teselado.certify import recovery_inputs, regions_for
 from teselado.codecs import get

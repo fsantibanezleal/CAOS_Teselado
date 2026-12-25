@@ -24,7 +24,7 @@ from teselado.domain import Domain  # noqa: E402
 
 
 def smooth_field(shape, rng, noise=0.01, dtype="float64"):
-    """A smooth multi-scale field plus white noise (the builder of tests/conftest.py)."""
+    """A smooth multi-scale field plus white noise (the builder of tests/field_helpers.py)."""
     grids = np.meshgrid(*[np.linspace(0.0, 1.0, n) for n in shape], indexing="ij")
     f = np.zeros(shape)
     for k, g in enumerate(grids):

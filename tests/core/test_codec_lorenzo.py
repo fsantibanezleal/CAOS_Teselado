@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 import pytest
-from conftest import resealed, smooth_field
+from field_helpers import resealed, smooth_field
 
 from teselado.codecs import EscapeCoder, available, check_input, get, register
 from teselado.codecs.base import Codec

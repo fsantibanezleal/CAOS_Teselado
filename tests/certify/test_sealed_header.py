@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 import pytest
-from conftest import resealed
+from field_helpers import resealed
 
 from teselado import offsets as O
 from teselado.codecs.base import get

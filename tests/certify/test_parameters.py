@@ -6,7 +6,7 @@ import re
 
 import numpy as np
 import pytest
-from conftest import resealed, smooth_field
+from field_helpers import resealed, smooth_field
 
 from teselado.certify import OFFSET_LIMIT, recovery_inputs
 from teselado.codecs import get
