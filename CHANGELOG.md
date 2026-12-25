@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.01.004] - 2026-12-24
+
+Published to PyPI as `teselado` 0.1.4.
+
 ### Added
 - The parameter `residual_coding` (`"plain"` or `"adaptive"`) of `lorenzo`, `legendre`, `patch-pca`, `shape-gain-vq`, `set-field`, `vqvae`, `fsq`, `rfsq` and `tessellation`: the integers of the residual coded by their differences or by entropy classes named on a pruned tree, never longer than one static table. The new stream coder `ans-classes`, the module `teselado.residual_coding` (with `class_map`, which reads the leaves and classes of a payload), and the description contract 1.2.0 (additive). `LearnedCodec.variant` for the other learned codecs.
 - The offset mechanism of `certified` and `tesela`: every region integral is held by the offset of the base codec's quantizer, with no projection, no transmitted targets, no tightened base and no refinement. Parameters `mechanism` (`"auto"`, `"offset"`, `"projection"`), `offset_count` and `offset_choice` (`"rate"`, `"smallest-error"`); the `offsets` stream (`ans-static` or packed `raw`); the core module `teselado.offsets`; `recovery_inputs` gains the key `mechanism` and, for the offsets, the prediction, codes, offsets and step.
