@@ -354,9 +354,10 @@ What differs from the paper:
 
 `early_share` 1.0 is the paper's rule. On 77 validation fields at three bounds 2.0 never wrote more bits and wrote fewer in 205
 of the 231 pairs ([section 8.1](certified_recovery_theory.md#81-payload-over-plain-lorenzo-release-001004) of the theory page). A
-finer `level_base` changed little: on 24 of those fields 2 wrote the fewest bits, or as many as the best, in 61 of 72 pairs
-against $`2^{0.5}`$ and $`2^{0.25}`$, and its median was within 1.2 percent of the best setting in every case and bound
-([the payloads](data/running_budget_settings_0_01_004.csv)). Compare both on your data.
+finer `level_base` changed little there: on 24 of those fields 2 wrote the fewest bits, or as many as the best, in 61 of 72 pairs
+against $`2^{0.5}`$ and $`2^{0.25}`$, and in nine of the other eleven at most 1.0 percent more. On two fields of the turbulent
+radiative layer at 1e-2 it wrote 3.5 and 13.6 percent more ([the payloads](data/running_budget_settings_0_01_004.csv)).
+Compare both on your data.
 
 ### `restore`
 
