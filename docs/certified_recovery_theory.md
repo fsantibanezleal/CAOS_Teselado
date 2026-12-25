@@ -422,70 +422,117 @@ moments.
 ### 8.1 Payload over plain Lorenzo, release 0.01.004
 
 Measured by the authors with release 0.01.004 on validation fields: the median over the fields of the payload bits divided by
-those of plain `lorenzo` at the same bound (for the last row, by those of `tessellation` alone). Bounds are fractions of
-the range, every region integral within $\tau = 0.01\,\varepsilon W$ and every value within $\varepsilon$; the worst error over $\varepsilon$ was
-0.9999 and the worst integral error over $\tau$ was 0.9894 for `certified`. The rows over `tessellation` were measured with that
-base coding its residual `plain`. The datasets: Darcy flow, shallow water and diffusion-reaction (PDEBench), the lid-driven
-cavity (CFDBench), ERA5 2 m temperature on a 64 x 32 grid (WeatherBench 2), the turbulent radiative layer (The Well),
-AirfRANS pressure on meshes, Nyx baryon density and Hurricane Isabel pressure (SDRBench), the last two as one 3-D block each.
+those of plain `lorenzo` at the same bound. Bounds are fractions of the value range of the case's training fields, and
+$\tau = 0.01\,\varepsilon W$ with $W$ the weight of a full region. Every payload is that of a description decoded from its own
+bytes, with every value checked within $\varepsilon$ and, for the methods that hold them, every region integral within $\tau$; the worst
+error of `certified` was 0.9999 of $\varepsilon$ and its worst integral error 0.9894 of $\tau$. The fields, their $\varepsilon$ and $\tau$ and the
+payload bits of every method are in [data/payload_0_01_004.csv](data/payload_0_01_004.csv). The datasets: Darcy flow, shallow
+water and diffusion-reaction (PDEBench), the lid-driven cavity (CFDBench), ERA5 2 m temperature on a 64 x 32 grid
+(WeatherBench 2), the turbulent radiative layer (The Well), AirfRANS pressure on meshes, Nyx baryon density and Hurricane
+Isabel pressure (SDRBench), the last two as one 3-D block each.
 
-| Case | eps | fields | `certified` | `offset-grid` |
-|---|---|---|---|---|
-| Darcy flow | 1e-2 | 12 | 0.960 | 0.923 |
-| Darcy flow | 1e-3 | 12 | 0.958 | 0.943 |
-| Darcy flow | 1e-4 | 12 | 0.978 | 0.967 |
-| radiative layer | 1e-2 | 12 | 0.967 | 0.899 |
-| radiative layer | 1e-3 | 12 | 0.984 | 0.958 |
-| radiative layer | 1e-4 | 12 | 0.986 | 0.975 |
-| cavity | 1e-2 | 12 | 0.954 | 0.879 |
-| cavity | 1e-3 | 12 | 0.990 | 0.968 |
-| cavity | 1e-4 | 12 | 0.995 | 0.990 |
-| ERA5 2 m temperature | 1e-2 | 12 | 0.976 | 0.966 |
-| ERA5 2 m temperature | 1e-3 | 12 | 1.004 | 1.001 |
-| ERA5 2 m temperature | 1e-4 | 12 | 1.000 | 0.997 |
-| shallow water | 1e-2 | 12 | 1.004 | 0.954 |
-| shallow water | 1e-3 | 12 | 0.992 | 0.982 |
-| shallow water | 1e-4 | 12 | 1.003 | 0.998 |
-| diffusion-reaction | 1e-2 | 12 | 0.843 | 0.685 |
-| diffusion-reaction | 1e-3 | 12 | 0.949 | 0.924 |
-| diffusion-reaction | 1e-4 | 12 | 1.005 | 1.001 |
-| AirfRANS | 1e-2 | 3 | 0.842 | 0.822 |
-| AirfRANS | 1e-3 | 3 | 0.850 | 0.834 |
-| AirfRANS | 1e-4 | 3 | 0.943 | 0.941 |
-| Nyx | 1e-2 | 1 | 1.089 | 1.089 |
-| Nyx | 1e-3 | 1 | 1.163 | 0.936 |
-| Nyx | 1e-4 | 1 | 0.814 | 0.374 |
-| Isabel | 1e-2 | 1 | 0.701 | 0.631 |
-| Isabel | 1e-3 | 1 | 0.943 | 0.933 |
-| Isabel | 1e-4 | 1 | 0.971 | 0.969 |
-| shallow water, over `tessellation` | 1e-2 | 4 | 1.011 | not measured |
-| shallow water, over `tessellation` | 1e-3 | 4 | 1.020 | not measured |
+The recovery, its other rule, the same offsets with no integral asked, and both bases with the residual coded by classes
+(`residual_coding="adaptive"`):
+
+| Case | eps | fields | `certified` | `certified`, `smallest-error` | `offset-grid` | `lorenzo`, adaptive | `certified` over `lorenzo`, adaptive |
+|---|---|---|---|---|---|---|---|
+| Darcy flow | 1e-2 | 12 | 0.960 | 1.147 | 0.923 | 0.976 | 0.919 |
+| Darcy flow | 1e-3 | 12 | 0.958 | 1.020 | 0.943 | 0.966 | 0.932 |
+| Darcy flow | 1e-4 | 12 | 0.978 | 1.017 | 0.967 | 0.878 | 0.847 |
+| radiative layer | 1e-2 | 12 | 0.967 | 1.048 | 0.899 | 0.675 | 0.642 |
+| radiative layer | 1e-3 | 12 | 0.984 | 1.027 | 0.958 | 0.732 | 0.729 |
+| radiative layer | 1e-4 | 12 | 0.986 | 1.012 | 0.975 | 0.753 | 0.748 |
+| cavity | 1e-2 | 12 | 0.954 | 1.125 | 0.879 | 1.000 | 0.949 |
+| cavity | 1e-3 | 12 | 0.990 | 1.037 | 0.968 | 0.948 | 0.944 |
+| cavity | 1e-4 | 12 | 0.995 | 1.008 | 0.990 | 0.927 | 0.921 |
+| ERA5 2 m temperature | 1e-2 | 12 | 0.976 | 1.014 | 0.966 | 1.000 | 0.976 |
+| ERA5 2 m temperature | 1e-3 | 12 | 1.003 | 1.006 | 1.001 | 1.000 | 1.003 |
+| ERA5 2 m temperature | 1e-4 | 12 | 0.997 | 1.006 | 0.997 | 1.000 | 0.997 |
+| shallow water | 1e-2 | 12 | 1.004 | 1.052 | 0.954 | 0.725 | 0.743 |
+| shallow water | 1e-3 | 12 | 0.992 | 1.028 | 0.982 | 0.717 | 0.719 |
+| shallow water | 1e-4 | 12 | 1.001 | 1.007 | 0.998 | 0.756 | 0.759 |
+| diffusion-reaction | 1e-2 | 12 | 0.843 | 1.189 | 0.685 | 0.960 | 0.828 |
+| diffusion-reaction | 1e-3 | 12 | 0.949 | 1.026 | 0.924 | 1.000 | 0.947 |
+| diffusion-reaction | 1e-4 | 12 | 1.005 | 1.010 | 1.001 | 0.826 | 0.821 |
+| AirfRANS | 1e-2 | 3 | 0.842 | 3.193 | 0.822 | 1.000 | 0.842 |
+| AirfRANS | 1e-3 | 3 | 0.850 | 1.474 | 0.834 | 0.846 | 0.755 |
+| AirfRANS | 1e-4 | 3 | 0.943 | 1.072 | 0.941 | 0.816 | 0.768 |
+| Nyx | 1e-2 | 1 | 1.089 | 1.089 | 1.089 | 0.489 | 0.578 |
+| Nyx | 1e-3 | 1 | 1.163 | 1.163 | 0.936 | 0.472 | 0.636 |
+| Nyx | 1e-4 | 1 | 0.814 | 1.139 | 0.374 | 0.357 | 0.308 |
+| Isabel | 1e-2 | 1 | 0.701 | 1.041 | 0.631 | 0.801 | 0.537 |
+| Isabel | 1e-3 | 1 | 0.943 | 1.022 | 0.933 | 0.890 | 0.828 |
+| Isabel | 1e-4 | 1 | 0.971 | 1.001 | 0.969 | 0.943 | 0.914 |
 
 A ratio below 1 is not conservation at negative cost: compare with `offset-grid`, which has the same offsets and no
-constraint. Over Nyx, plain Lorenzo writes 45 bytes at eps 1e-2, so a few bytes of offsets move the ratio: `certified` and
-`offset-grid` write 49 (45 of residual and 4 of offsets). At 1e-3 `certified` writes 399 bytes against 343 of Lorenzo and at
-1e-4 5222 against 6417.
+constraint. The difference between these two columns is what the integrals cost, and the difference between `certified` and
+`smallest-error` is what the `rate` choice saves. Over an adaptive base the offsets are priced on the differences; the last two
+columns are also ratios over plain `lorenzo`, so their quotient is the cost over the adaptive base.
 
-The two published methods that keep both properties, run over `lorenzo` by their codecs ([codecs.md](codecs.md)), on 4
-validation fields a case (1 for AirfRANS and Nyx), at eps 1e-2, 1e-3, 1e-4 of the range, the same $\tau$. The default
-`running-budget` is not its cheapest setting, so the cheapest of six (`level_base` 2, $2^{0.5}$, $2^{0.25}$ and `early_share`
-1, 2), which was `level_base` 2.0 with `early_share` 2.0 in every row, is given beside it. `restore` was measured when its
-search tried the integer exponents 0 to 7; the released search tries the half steps 0 to 8, a superset, so a released
-description is at most that size. The fields differ in number from those of the table above, so compare the two tables
-with care.
+On Nyx, plain Lorenzo writes 45 bytes at eps 1e-2, so a few bytes of offsets move the ratio: `certified` and `offset-grid`
+write 49 (45 of residual and 4 of offsets). At 1e-3 `certified` writes 399 bytes against 343 of Lorenzo and at 1e-4 5222
+against 6417.
 
-| Case | fields | `running-budget`, defaults | `running-budget`, `early_share` 2.0 | `restore` |
+The methods that keep both properties, each run over `lorenzo` by its codec ([codecs.md](codecs.md)) on the same fields, at the
+same $\tau$ (`running-budget` with the paper's rule, its default, and with `early_share` 2.0):
+
+| Case | eps | `certified` | `restore` | `running-budget`, `early_share` 2.0 | `running-budget` | `tightened-bound` |
+|---|---|---|---|---|---|---|
+| Darcy flow | 1e-2 | 0.960 | 2.705 | 3.410 | 4.434 | 4.012 |
+| Darcy flow | 1e-3 | 0.958 | 1.375 | 2.956 | 3.696 | 3.546 |
+| Darcy flow | 1e-4 | 0.978 | 1.517 | 3.823 | 4.493 | 4.393 |
+| radiative layer | 1e-2 | 0.967 | 3.391 | 4.701 | 5.328 | 4.987 |
+| radiative layer | 1e-3 | 0.984 | 2.936 | 3.504 | 3.853 | 3.732 |
+| radiative layer | 1e-4 | 0.986 | 2.499 | 2.725 | 3.016 | 2.964 |
+| cavity | 1e-2 | 0.954 | 2.938 | 6.296 | 7.897 | 7.284 |
+| cavity | 1e-3 | 0.990 | 1.761 | 4.274 | 5.117 | 4.938 |
+| cavity | 1e-4 | 0.995 | 1.423 | 3.147 | 3.595 | 3.542 |
+| ERA5 2 m temperature | 1e-2 | 0.976 | 1.447 | 4.435 | 5.194 | 5.108 |
+| ERA5 2 m temperature | 1e-3 | 1.003 | 1.167 | 3.250 | 3.645 | 3.795 |
+| ERA5 2 m temperature | 1e-4 | 0.997 | 1.081 | 2.342 | 2.436 | 2.391 |
+| shallow water | 1e-2 | 1.004 | 3.769 | 3.774 | 4.475 | 4.220 |
+| shallow water | 1e-3 | 0.992 | 2.752 | 3.056 | 3.056 | 2.978 |
+| shallow water | 1e-4 | 1.001 | 1.832 | 2.085 | 2.107 | 2.104 |
+| diffusion-reaction | 1e-2 | 0.843 | 3.035 | 5.108 | 7.002 | 6.307 |
+| diffusion-reaction | 1e-3 | 0.949 | 1.604 | 4.110 | 4.934 | 4.759 |
+| diffusion-reaction | 1e-4 | 1.005 | 1.330 | 3.275 | 3.786 | 3.677 |
+| AirfRANS | 1e-2 | 0.842 | 3.893 | 10.2 | 12.1 | 37.7 |
+| AirfRANS | 1e-3 | 0.850 | 3.530 | 3.544 | 4.100 | 14.4 |
+| AirfRANS | 1e-4 | 0.943 | 1.134 | 1.632 | 1.782 | 5.487 |
+| Nyx | 1e-2 | 1.089 | 1.000 | 71.8 | 199 | 142 |
+| Nyx | 1e-3 | 1.163 | 140 | 321 | 321 | 288 |
+| Nyx | 1e-4 | 0.814 | 38.9 | 44.1 | 51.9 | 48.9 |
+| Isabel | 1e-2 | 0.701 | 3.264 | 6.500 | 7.194 | 6.956 |
+| Isabel | 1e-3 | 0.943 | 1.401 | 2.349 | 2.769 | 2.673 |
+| Isabel | 1e-4 | 0.971 | 1.098 | 2.504 | 2.994 | 2.954 |
+
+In 224 of the 231 pairs of field and bound `certified` wrote the fewest bits of these five columns. In the other seven `restore`
+did, by 4 to 42 bytes. One is Nyx at 1e-2, where plain Lorenzo already holds every integral and the offsets still write their 4 bytes. The
+other six are the first snapshot of one radiative layer and of one shallow water simulation at the three bounds, almost
+constant fields that plain Lorenzo writes in 27 to 69 bytes: there a finer bound costs a few bytes, and `restore` takes one
+($g$ from 6 to 7.5).
+
+The two published methods search their global bound $\varepsilon'/2^g$ on the whole field. For `running-budget` with `early_share` 2.0 the
+search ended at $g = 6$ in 178 of the 231 pairs, and without it ($g = 0$) the same descriptions would be 1.22 times as large in
+the median. `early_share` 2.0 wrote fewer bits than the paper's rule in 205 pairs and the same in 26. The size of `restore`
+is a jagged function of its bound, and its search ended anywhere from $g = 0$ (70 pairs) to $g = 7.5$.
+
+The largest ratios are those of Nyx, which is mostly far below $\varepsilon$: plain Lorenzo writes 0.000172, 0.001308 and 0.024479 bits
+per value there at the three bounds. A method that holds an integral by bounding values more tightly has to resolve the
+values of the whole region, while an offset moves the region at once and leaves its codes as they are.
+
+Over the trained tessellation, against the same tessellation at the same bound with no integral asked, its residual coded
+`plain` and `adaptive`:
+
+| Case | eps | fields | `tesela`, plain residual | `tesela`, adaptive residual |
 |---|---|---|---|---|
-| Darcy flow | 4 | 6.34, 5.43, 4.71 | 5.07, 4.53, 4.08 | 1.97, 1.53, 1.48 |
-| cavity | 4 | 11.09, 5.95, 4.14 | 9.14, 5.10, 3.66 | 2.97, 2.04, 1.61 |
-| radiative layer | 4 | 8.21, 4.75, 3.49 | 6.81, 4.12, 3.10 | 3.42, 2.97, 2.42 |
-| shallow water | 4 | 8.41, 4.99, 3.27 | 6.60, 4.39, 2.93 | 3.63, 2.73, 1.81 |
-| AirfRANS | 1 | 6.79, 2.10, 1.40 | 5.73, 1.88, 1.31 | 5.03, 1.61, 1.01 |
-| Nyx | 1 | 12706.76, 1796.87, 130.73 | not measured | 1.00, 111.76, 38.57 |
+| shallow water | 1e-2 | 4 | 1.034 | 1.014 |
+| shallow water | 1e-3 | 4 | 1.023 | 1.011 |
 
-Nyx is mostly far below $\varepsilon$ and plain Lorenzo writes almost nothing there (0.000172, 0.001308 and 0.024479 bits per value
-at the three bounds) while the integral tolerance forces the values to be resolved. The rate of `restore` also moves with
-small changes of its base bound.
+On these fields the adaptive residual makes the tessellation 0.37 and 0.35 times as large as the plain one in the median, and `tesela` over
+it writes 0.77 and 0.75 times the bits of plain Lorenzo at the two bounds (0.72 to 0.79 on three fields; 1.39 and 1.41 on the first
+snapshot of a simulation, which is almost constant and takes 66 and 69 bytes with Lorenzo). The payloads are in
+[data/payload_tessellation_0_01_004.csv](data/payload_tessellation_0_01_004.csv).
 
 The projection was not run on all these cases. Measured by the authors, the payload over Lorenzo was 1.187, 1.021 and 1.035
 on the Darcy validation fields (12 fields, release 0.01.003) and 1.073, 1.044 and 1.027 on 12 held-out radiative layer fields
@@ -493,12 +540,9 @@ on the Darcy validation fields (12 fields, release 0.01.003) and 1.073, 1.044 an
 wrote 53999 bytes against 53349 of Lorenzo at 1e-2 and 221605 against 215932 at 1e-3; the offsets wrote 37379 and 203522. On
 Nyx it wrote 44, 410 and 7062 bytes against the 49, 399 and 5222 of the offsets.
 
-When the base codes its residual adaptively (`residual_coding="adaptive"`), the offsets are priced on the differences; over
-adaptive Lorenzo the ratio of `certified` to that base on 4 validation fields was 1.017, 0.998 and 1.002 for shallow water
-and 1.055, 0.984 and 0.998 for the radiative layer at the three bounds (release 0.01.004, both guarantees checked by decode).
-
-Encoding with the offsets runs the base once. On a 128 x 384 field with $K = 112$ it took under 1 s in the runs of the
-authors (release 0.01.004, shared machine); on a 128 x 128 x 128 block the runs ranged from 29 s to 95 s on a loaded machine.
+Encoding with the offsets runs the base once and then chooses among the candidates of every region. On one processor thread
+of a shared machine `certified` took at most 0.8 s on a 128 x 384 field ($K = 112$), 5 s on a mesh of 181,913 values and 7 to
+38 s on a block of 1.6 million values, the longest at the finest bound.
 
 ### 8.2 Figures from the tests
 
