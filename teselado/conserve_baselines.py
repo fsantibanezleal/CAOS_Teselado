@@ -41,7 +41,7 @@ from teselado.description import Description, DescriptionError, StreamSpec, make
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
 from teselado.offsets import OFFSET_LIMIT, offset_count
-from teselado.residual_coding import header_params
+from teselado.residual_coding import header_params, read_params
 from teselado.tree import point_order
 
 
@@ -135,10 +135,11 @@ class TightenedBoundCodec(_Wrapper):
             raise RuntimeError(f"region {int(np.argmax(d))}: integral error {d.max():.6g} above tau {tau:.6g}")
         return desc
 
-    def decode(self, description: Description, domain: Domain, *, labels=None) -> np.ndarray:
+    def decode(self, description: Description, domain: Domain, *, labels=None, base_device: str = "cpu") -> np.ndarray:
         h = self._check_header(description, domain)
+        self._check_base_device(description, base_device)
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            params = type(self)._validate_params(read_params(self.id, h["codec"]["params"]))
         except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
@@ -149,7 +150,8 @@ class TightenedBoundCodec(_Wrapper):
             plan = _Plan(params, domain, dtype, h["value"]["min"], h["value"]["max"], float(h["bound"]["eps"]),
                          float(h["conservation"]["tau"]), given, params["regions"], boxed=False)
             base_desc = self._split_base(description, domain, params, self._bound(plan))
-            out = self._base_codec(params).decode(base_desc, domain)
+            base = self._base_codec(params)
+            out = base.decode(base_desc, domain, **base._device_kwargs(base_device))
         except DescriptionError:
             raise
         except ValueError as exc:
@@ -232,7 +234,7 @@ class _Regional(_Wrapper):
         """(params, plan, eps', dtype) of a description, everything the decoder derives from the header."""
         h = self._check_header(description, domain)
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            params = type(self)._validate_params(read_params(self.id, h["codec"]["params"]))
         except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
@@ -548,14 +550,16 @@ class RestoreCodec(_Regional):
         _verify_both(plan, x, self.decode(desc, domain, labels=labels), eps, tau)
         return desc
 
-    def decode(self, description: Description, domain: Domain, *, labels=None) -> np.ndarray:
+    def decode(self, description: Description, domain: Domain, *, labels=None, base_device: str = "cpu") -> np.ndarray:
+        self._check_base_device(description, base_device)
         params, _, eps_q, dtype = self._read(description, domain, labels)
         data = dict(description.streams)
         if params["tighten"] == "auto" or "restored" not in data:
             raise DescriptionError("the description lacks its tighten exponent or its restored stream")
         try:
             base_desc = self._split_base(description, domain, params, eps_q * 2.0 ** -params["tighten"])
-            out = self._base_codec(params).decode(base_desc, domain)
+            base = self._base_codec(params)
+            out = base.decode(base_desc, domain, **base._device_kwargs(base_device))
             idx, vals = EscapeCoder.decode(data["restored"], dtype)
         except DescriptionError:
             raise
@@ -658,10 +662,11 @@ class OffsetGridCodec(_Wrapper):
             )
         return desc
 
-    def decode(self, description: Description, domain: Domain, *, labels=None) -> np.ndarray:
+    def decode(self, description: Description, domain: Domain, *, labels=None, base_device: str = "cpu") -> np.ndarray:
         h = self._check_header(description, domain)
+        self._check_base_device(description, base_device)
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            params = type(self)._validate_params(read_params(self.id, h["codec"]["params"]))
         except (KeyError, ValueError) as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         given = self._given_labels(params, labels)
@@ -673,7 +678,8 @@ class OffsetGridCodec(_Wrapper):
             eps_q = self._eps_q(params, dtype, h["value"]["min"], h["value"]["max"], float(h["bound"]["eps"]))
             base = self._base_codec(params)
             base_desc = self._split_base(description, domain, params, eps_q)
-            st = _offset_values(base, base_desc, description, domain, lab, n_regions, eps_q, params["offset_count"])
+            with base._on_device(base_device):
+                st = _offset_values(base, base_desc, description, domain, lab, n_regions, eps_q, params["offset_count"])
         except DescriptionError:
             raise
         except ValueError as exc:

@@ -21,8 +21,16 @@ from teselado.codecs.residual import check_patch_param
 from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, empirical_entropy_bits, encode_ints
-from teselado.learned.base import LearnedCodec, relative_l2
-from teselado.learned.nets import deterministic_cpu, groups, pad_field, scale_in, scale_out
+from teselado.learned.base import LearnedCodec, pop_precision, relative_l2
+from teselado.learned.nets import (
+    decode_context,
+    deterministic_cpu,
+    groups,
+    module_input,
+    pad_field,
+    scale_in,
+    scale_out,
+)
 from teselado.quantize import dequantize, dual_quantize
 
 B = 32
@@ -104,6 +112,7 @@ class AePredictorCodec(LearnedCodec):
         if isinstance(step, bool) or not isinstance(step, (int, float)) or not 1e-4 <= float(step) <= 10.0:
             raise ValueError(f"latent_step must be a number in [1e-4, 10], got {step!r}")
         out["latent_step"] = float(step)
+        out.update(pop_precision(params))
         if params:
             raise ValueError(f"unknown ae-predictor parameters {sorted(params)}")
         if sha is not None:
@@ -122,10 +131,10 @@ class AePredictorCodec(LearnedCodec):
 
     def _decode_rows(self, module, qz: np.ndarray) -> np.ndarray:
         """Predictions (m, 32, 32) in field units for latent integers (m, L); the one place a decoder pass runs."""
-        z = torch.from_numpy((qz.astype(np.float64) * self._params["latent_step"]).astype(np.float32))
-        with deterministic_cpu():
+        z = module_input(torch.from_numpy(qz.astype(np.float64) * self._params["latent_step"]), module)
+        with decode_context(module):
             y = module.decode(z)
-        return scale_out(y[:, 0].double().numpy(), self._lo, self._hi)
+        return scale_out(y[:, 0].double().cpu().numpy(), self._lo, self._hi)
 
     def _canvas(self, module, qz_ae: np.ndarray, rows: np.ndarray, domain: Domain) -> np.ndarray:
         """The prediction field (zero outside autoencoder blocks) from the latents of the blocks ``rows``."""
@@ -147,7 +156,8 @@ class AePredictorCodec(LearnedCodec):
             z = module.encode(self._block_tensor(u, domain)).double().numpy()
         qz = np.rint(z / step).astype(np.int64)
         n = qz.shape[0]
-        cand = self._canvas(module, qz, np.arange(n), domain)  # every block as an autoencoder block, for the choice
+        decoder = self._decoder(self._params)
+        cand = self._canvas(decoder, qz, np.arange(n), domain)  # every block as an autoencoder block, for the choice
         lat_bits = empirical_entropy_bits(qz) / qz.size
         slices = _slices(H, W)
         lor = [_lorenzo(dual_quantize(u[s], eps)) for s in slices]
@@ -157,7 +167,7 @@ class AePredictorCodec(LearnedCodec):
             if empirical_entropy_bits(ae) + L * lat_bits < empirical_entropy_bits(lor[b]):
                 flags[b] = 1
         rows = np.flatnonzero(flags)
-        pred = self._canvas(module, qz[rows], rows, domain)  # the prediction the decoder rebuilds
+        pred = self._canvas(decoder, qz[rows], rows, domain)  # the prediction the decoder rebuilds
         codes = [dual_quantize(u[s] - pred[s], eps).reshape(-1) if flags[b] else lor[b].reshape(-1)
                  for b, s in enumerate(slices)]
         return [
@@ -167,7 +177,7 @@ class AePredictorCodec(LearnedCodec):
         ]
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
-        module = self._need_module(domain, params)
+        self._need_module(domain, params)
         for name in ("select", "symbols", "residual"):
             if name not in streams:
                 raise ValueError(f"the {name} stream is missing")
@@ -179,7 +189,7 @@ class AePredictorCodec(LearnedCodec):
             raise ValueError("the select stream holds a flag other than 0 or 1")
         rows = np.flatnonzero(flags)
         qz = decode_ints(streams["symbols"], rows.size * L).reshape(rows.size, L)
-        pred = self._canvas(module, qz, rows, domain)
+        pred = self._canvas(self._decoder(params), qz, rows, domain)
         codes = decode_ints(streams["residual"], H * W)
         out = np.empty((H, W))
         pos = 0

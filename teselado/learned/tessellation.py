@@ -41,17 +41,17 @@ from teselado.codecs.residual import check_patch_param, decode_residual, residua
 from teselado.description import Description, DescriptionError, StreamSpec, seal
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains
-from teselado.learned.nets import FilmSiren, SetEncoder, deterministic_cpu
+from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains, pop_precision
+from teselado.learned.nets import FilmSiren, SetEncoder, decode_context, deterministic_cpu, module_input
 from teselado.quantize import dequantize, dual_quantize
-from teselado.residual_coding import encode_codes, pop_mode, scan_layout, value_bits
+from teselado.residual_coding import encode_codes, pop_mode, read_params, scan_layout, value_bits
 
 FSQ_LEVELS = (8, 8, 8, 5, 5, 5)
 ARCHITECTURE = "residual-set-field"
 POINT_BUDGET = 1 << 17  # padded points per network pass (the encoder's final pass and the decoder use the same plan)
 MAX_NODES = 512  # nodes per network pass
 TRAIN_POINTS = 1024  # points per patch in a training batch
-PREFIX_DELTA_REL = 1e-6  # delta_pre / R: covers another machine's rounding of the network decode
+PREFIX_DELTA_REL = 1e-6  # delta_pre / R: another machine's rounding of a float64 decode, not of a single one
 HEAD = ("tree", "levels", "means", "gains", "bounds")
 
 
@@ -288,6 +288,7 @@ class TessellationCodec(LearnedCodec):
             "fixed_levels": _check_opt_int(params, "fixed_levels", 0, 8),
             "iterations": check_patch_param(params, "iterations", 2, 1, 4),
             **pop_mode(params, "adaptive"),
+            **pop_precision(params),
         }
         delta = params.pop("prefix_delta", None)
         if params:
@@ -410,9 +411,10 @@ class TessellationCodec(LearnedCodec):
                 leaf = sub[pos]
                 c, m = _pad([coords[i] for i in sub], sub_counts, pos)
                 s = torch.from_numpy(s_all[leaf][:, None])
-                with deterministic_cpu():
-                    parts = module.parts_from_digits(torch.from_numpy(lv.digits[leaf, :r, :]))
-                    y = module.decode_r(parts.cumsum(0)[r - 1], s, c).double().numpy()
+                with decode_context(module):
+                    parts = module.parts_from_digits(module_input(torch.from_numpy(lv.digits[leaf, :r, :]), module))
+                    zhat = module_input(parts.cumsum(0)[r - 1], module)
+                    y = module.decode_r(zhat, module_input(s, module), module_input(c, module)).double().cpu().numpy()
                 for b, i in enumerate(leaf):
                     n = int(lv.counts[i])
                     pred[r, lv.ptr[i] : lv.ptr[i] + n] = m_hat[i] + g_hat[i] * y[b, :n]
@@ -452,7 +454,7 @@ class TessellationCodec(LearnedCodec):
         j_g = np.where(levels >= 1, data.j_g[leaves], 0)
         lv = _Leaves(tree, leaves, levels, data.i_m[leaves], j_g, None, data.digits[leaves], None)
         q_max = int(levels.max()) if levels.size else 0
-        pred = self._predict(module, pts, lv, eps, q_max)
+        pred = self._predict(self._decoder(self._params), pts, lv, eps, q_max)
         # the certified bound index of every stored prefix, from the very prediction the decoder will rebuild
         starts = lv.ptr[:-1]
         bound_lists: list[np.ndarray] = []
@@ -698,7 +700,8 @@ class TessellationCodec(LearnedCodec):
         return decode_residual(pred.reshape(want), streams, eps, scan_layout(domain)).astype(dtype)
 
     def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
-        module = self._need_module(domain, params)
+        self._need_module(domain, params)
+        module = self._decoder(params)
         lv = self._read(streams, domain, params, None)
         if "residual" not in streams:
             raise ValueError("the residual stream is missing")
@@ -725,7 +728,7 @@ class TessellationCodec(LearnedCodec):
         if len(lead) < nq or [n for n, _ in lead] != want:
             raise DescriptionError(f"prefix level {level} does not start with the streams {want}")
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            params = type(self)._validate_params(read_params(self.id, h["codec"]["params"]))
         except ValueError as exc:
             raise DescriptionError(f"invalid codec parameters in the description: {exc}") from exc
         return h, params, dict(lead), nq - len(HEAD)
@@ -742,11 +745,12 @@ class TessellationCodec(LearnedCodec):
             raise DescriptionError(f"prefix level {level} holds no quantizer stream but leaves store quantizers")
         return h, params, lv, r_cap
 
-    def decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
+    def _decode_prefix(self, description: Description, domain: Domain, level: int) -> np.ndarray:
         """The prediction (float64, field units, no residual) rebuilt from the leading streams of ``prefixes[level]``:
         every leaf at ``r = min(level + 1, l_k)`` quantizers. Only those streams are read."""
         h, params, lv, r_cap = self._read_prefix(description, domain, level)
-        module = self._need_module(domain, params)
+        self._need_module(domain, params)
+        module = self._decoder(params)
         eps = float(h["bound"]["eps"])
         eff = _Leaves(lv.tree, lv.leaves, np.minimum(lv.levels, r_cap), lv.i_m, lv.j_g, None, lv.digits, None)
         pred = self._predict(module, self._points(domain), eff, eps, r_cap)
@@ -784,7 +788,7 @@ class TessellationCodec(LearnedCodec):
             raise DescriptionError("domain mismatch: the description was written on a different domain (hash differs)")
         eps = float(h["bound"]["eps"])
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            params = type(self)._validate_params(read_params(self.id, h["codec"]["params"]))
             streams = dict(description.streams)
             lv = self._read(streams, domain, params, None)
             if "residual" not in streams:

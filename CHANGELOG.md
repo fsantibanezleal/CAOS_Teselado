@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [0.01.005] - 2026-12-25
+
+Published to PyPI as `teselado` 0.1.5.
+
+### Added
+- The parameter `decoder_precision` (`"double"`, default, or `"single"`) of every learned codec (`vqvae`, `fsq`, `rfsq`, `set-field`, `tessellation`, `ae-predictor`): the precision of the network from the symbols to the prediction. A header records `"double"`; one without the key is read as single. `teselado.residual_coding.read_params` and `LEARNED_IDS`.
+- `LearnedCodec.decode` and `decode_prefix` take `device` (`"cpu"` or `"cuda"`, double precision only), and the wrappers' `decode` (and `decode_prefix` of `certified` and `tesela`) take `base_device`, passed to a learned base.
+
+### Changed
+- Learned descriptions are written in double precision by default: their header records it and their bytes differ from those of 0.01.004. `decoder_precision="single"` gives the earlier bytes. The state files, their hashes and the training fingerprints do not change.
+
+### Fixed
+- A learned codec, alone or under a wrapper, could exceed its bound on a processor with other instruction sets, because the decoder network rounds differently in float32 (issue 53). Descriptions of earlier releases decode as before.
+
+### Documentation
+- What a decode moves between platforms, measured on 226 descriptions of 52 trained models in both precisions, on an SSE4 process and on a graphics card (`docs/architecture.md`, data in `docs/data/decoder_precision_0_01_005.csv`).
+- The header's own `crc32` of contract 1.2.0 in `docs/container.md`: the field and the check on read, which the page did not name.
+- The origins of the Lorenzo predictor (Ibarria et al. 2003) and of dual quantization (Tian et al. 2020) in `docs/references.md`, `docs/codecs.md` and the docstrings.
+
 ## [0.01.004] - 2026-12-24
 
 Published to PyPI as `teselado` 0.1.4.

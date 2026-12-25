@@ -20,7 +20,7 @@ pip install "teselado[learned]"       # + the learned codecs and the torch decod
 pip install "teselado[dev]"           # + pytest, ruff, jsonschema, build, scipy (to run the tests)
 ```
 
-Extras combine: `pip install "teselado[codecs,learned]"`. This guide describes release 0.01.004 (PyPI 0.1.4). To work on the
+Extras combine: `pip install "teselado[codecs,learned]"`. This guide describes release 0.01.005 (PyPI 0.1.5). To work on the
 source, install from a clone of the repository, `pip install -e ".[dev,codecs,learned]"`. For a CPU-only torch, install it first from the
 PyTorch CPU index (`pip install torch --index-url https://download.pytorch.org/whl/cpu`) as the CI does.
 
@@ -45,7 +45,7 @@ eps = 1e-3 * float(x.max() - x.min())
 
 codec = get("lorenzo")
 blob = codec.encode(x, domain, eps).to_bytes()            # the container bytes
-d = Description.from_bytes(blob)                          # checks magic, header, schema, CRC-32 of every stream
+d = Description.from_bytes(blob)                          # checks magic, header, schema, CRC-32 of the header and of every stream
 y = codec.decode(d, domain)                               # needs the same domain (its hash is in the header)
 print(len(blob), "bytes,", round(d.bpv, 3), "payload bits per value")
 print("largest error over eps:", max_err_over_eps(x, y, eps))     # at most 1.0
@@ -302,6 +302,19 @@ The record's `val_rel_l2` against `val_rel_l2_mean` says whether the network bea
 [training.md](training.md). Twenty steps on a 32 x 32 field are an API example, not a model. The bound holds at any state: an
 untrained network (`init_untrained(lo, hi)`) holds it too, at a higher rate.
 
+A learned codec decodes in double precision by default, so another processor or a graphics card gets the same field up to
+the last bit of a few values, and the bound holds there too: [architecture.md](architecture.md) has the measurement
+(decoder platforms). A wrapper over a learned base runs its network where `base_device` says (`"cpu"`, default, or
+`"cuda"`):
+
+```python
+from teselado.certify import CertifiedCodec
+
+wrapped = CertifiedCodec.with_base(codec, block=8)          # the set-field codec fitted above
+d = wrapped.encode(x, domain, eps, tau=eps * 8)
+y = wrapped.decode(d, domain, base_device="cpu")            # "cuda" runs the network on the graphics card
+```
+
 ### Progressive prefixes and certified bounds
 
 ```python
@@ -364,14 +377,14 @@ never a silent fallback.
 | `ValueError: backend "torch" needs the learned extra` | Same, for the decode backend. `device="cuda"` with a CPU-only torch raises as well |
 | `NotApplicableError` | The codec does not run on that domain or shape (the message says why): `sperr` on 1D or an axis of 1; the patch codecs on meshes and point clouds; the convolutional learned codecs on anything but 2D grids and latitude-longitude grids |
 | `DescriptionError: domain mismatch` | The description was written on another domain; decode with the domain that encoded it |
-| `DescriptionError: ... crc32 ...` | A stream was corrupted; the file is damaged |
+| `DescriptionError: ... crc32 ...` | The header or a stream was corrupted; the file is damaged |
 | `DescriptionError: ... state ...` | A trained codec is loaded with a state whose SHA-256 is not the one in the description. Load the state (or checkpoint) that encoded it |
 | `RuntimeError: ... has no state: call fit(...) or load_state(path) first` | A trainable codec was used before `fit` or `load_state`; or call `init_untrained` for an untrained rate |
 | `ValueError: ... exceeds 2**52` | `eps` is too fine for the field's magnitude in float64. Raise `eps` or remove the offset of the field |
 | `ValueError: tau ... must exceed the decoder tolerance times the largest region weight` | Raise `tau` or lower `delta` |
 | `ValueError: eps must exceed the box ...` | `beta * eps` plus the tolerances leaves nothing for the base codec; lower `beta` |
 | `ValueError: non-finite value ... at index ...` | The field has NaN or infinity at the named index. Fill them before encoding (a mask is outside the package) |
-| The bytes of a learned description differ on another machine | By design: torch rounds differently across platforms. The bound and the integrals hold on the machine that wrote it; a description is reproducible on the same machine and library versions ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)) |
+| The bytes of a learned description differ on another machine | By design: the encoder chooses the symbols in float32, which torch rounds differently across platforms. A description written in double precision decodes elsewhere to the same field up to the last bit of a few values, and its bound holds there; its bytes are reproducible on the same machine and library versions ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)) |
 | `test_set_field_bytes_unchanged` skipped | The pinned hash is platform specific and is skipped elsewhere |
 | pytest fails at start in an environment with an old `zarr` or `numcodecs` plugin | Run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (observed by the authors with release 0.01.000) |
 | `tesela` encode takes tens of seconds | The recovery is the projection: `mechanism="projection"`, three functionals or one of `beta`, `anchor` and `offsets` was given, or the count of offsets passed 4096. Its automatic anchor and box share run the base 12 times, and each run codes every tree of the tree guard: 42 to 55 s on a 128 x 384 field on CPU ([measured here](tessellation_theory.md), section 9). Leave those parameters out, so that the offsets run the base once (0.8 to 6.0 s a field there), or fix both `beta` and `anchor` (3.2 to 4.4 s), or build the base with `tree_guard=False` (21 to 34 s) |

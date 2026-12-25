@@ -247,6 +247,7 @@ def old_model_bytes(kind: str, tmp_path) -> tuple[str, str, str]:
     ck = learned.save_checkpoint(codec, tmp_path / f"{kind}.pt", training=training)
     again = learned.load_checkpoint(tmp_path / f"{kind}.pt", ck.sha256, ck.bytes)
     assert again.lo_hi == (-3.0, 5.0)
+    again = again.variant(decoder_precision="single")  # the pins hold the earlier releases' bytes
     desc = again.encode(x, dom, eps_of(x, 0.01))
     desc.header["codec"]["engine_version"] = PIN_ENGINE_VERSION
     del desc.header["crc32"]  # the pinned bytes predate the seal of the header

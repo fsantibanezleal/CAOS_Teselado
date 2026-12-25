@@ -1,6 +1,7 @@
 """The codec protocol, the registry, the escape coder and the shared verify-and-escape step."""
 from __future__ import annotations
 
+import contextlib
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
@@ -10,7 +11,7 @@ from teselado.description import Description, DescriptionError, StreamSpec, make
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints, get_varint, put_varint
 from teselado.quantize import verify_bound
-from teselado.residual_coding import decode_codes, encode_codes, header_params, scan_layout
+from teselado.residual_coding import decode_codes, encode_codes, header_params, read_params, scan_layout
 
 _REGISTRY: dict[str, type["Codec"]] = {}
 
@@ -165,7 +166,7 @@ class Codec(ABC):
         eps = float(h["bound"]["eps"])
         streams = dict(description.streams)
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            params = type(self)._validate_params(read_params(self.id, h["codec"]["params"]))
             out = self._decode({k: v for k, v in streams.items() if k != "escapes"}, domain, eps, dtype, params)
             idx, vals = EscapeCoder.decode(streams.get("escapes", b""), dtype)
         except DescriptionError:
@@ -179,6 +180,15 @@ class Codec(ABC):
             flat[idx] = vals
         want = domain.shape if domain.shape is not None else (domain.n_values,)
         return flat.reshape(want)
+
+    # device of a learned codec -------------------------------------------------------------------------------------
+    def _on_device(self, device):
+        """While decoding on ``device``; a codec without a network has nothing to move."""
+        return contextlib.nullcontext()
+
+    def _device_kwargs(self, device) -> dict[str, Any]:
+        """What :meth:`decode` and :meth:`decode_prefix` take to decode on ``device``: nothing without a network."""
+        return {}
 
     # residual grid ------------------------------------------------------------------------------------------------
     def _need_grid(self) -> None:
@@ -200,7 +210,7 @@ class Codec(ABC):
         eps = float(h["bound"]["eps"])
         streams = {k: v for k, v in description.streams if k != "escapes"}
         try:
-            params = type(self)._validate_params(dict(h["codec"]["params"]))
+            params = type(self)._validate_params(read_params(self.id, h["codec"]["params"]))
             p = self._prediction(streams, domain, eps, params)
             q = self._codes(streams, domain, eps)
         except DescriptionError:

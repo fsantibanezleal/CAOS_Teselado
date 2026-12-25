@@ -39,8 +39,8 @@ from teselado.codecs.residual import (
 from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
-from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains, relative_l2
-from teselado.learned.nets import deterministic_cpu, span_of
+from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains, pop_precision, relative_l2
+from teselado.learned.nets import decode_context, deterministic_cpu, module_input, span_of
 from teselado.quantize import dequantize, dual_quantize
 from teselado.residual_coding import pop_mode, scan_layout
 from teselado.tree import KdTree
@@ -184,6 +184,7 @@ class SetFieldCodec(LearnedCodec):
             "width": check_patch_param(params, "width", 128, 8, 512),
             "siren_width": check_patch_param(params, "siren_width", 64, 8, 256),
             **pop_mode(params),
+            **pop_precision(params),
         }
         if params:
             raise ValueError(f"unknown set-field parameters {sorted(params)}")
@@ -206,9 +207,10 @@ class SetFieldCodec(LearnedCodec):
         half = span_of(self._lo, self._hi) / 2.0
         for a in range(0, tess.n, CHUNK):
             sl = slice(a, a + CHUNK)
-            with deterministic_cpu():
-                zq = module.codes(torch.from_numpy(idx[sl]))
-                y = module.decode(zq, torch.from_numpy(tess.coords[sl])).double().numpy()
+            with decode_context(module):
+                zq = module.codes(module_input(torch.from_numpy(idx[sl]), module))
+                coords = module_input(torch.from_numpy(tess.coords[sl]), module)
+                y = module.decode(module_input(zq, module), coords).double().cpu().numpy()
             m = tess.mask[sl]
             out[tess.idx[sl][m]] = (y * half + mhat[sl, None])[m]
         return out
@@ -238,7 +240,7 @@ class SetFieldCodec(LearnedCodec):
                 z = module.encode(torch.from_numpy(tess.coords[sl]), torch.from_numpy(dev[sl]),
                                   torch.from_numpy(tess.mask[sl]))
                 idx[sl] = module.quantize(z)[1].numpy()
-        pred = self._predict(tess, idx, mhat, module, domain)
+        pred = self._predict(tess, idx, mhat, self._decoder(self._params), domain)
         res = code_residual(flat, pred, eps, scan_layout(domain), self.residual_mode)
         return [
             StreamSpec("symbols", "symbols", "ans-static", tess.n, encode_ints(idx)),
@@ -261,7 +263,7 @@ class SetFieldCodec(LearnedCodec):
         if idx.size and (int(idx.min()) < 0 or int(idx.max()) >= module.fsq.codebook_size):
             raise ValueError("the symbols stream holds a symbol outside the codebook")
         mhat = self._read_means(tess, streams["side"], eps)
-        return self._predict(tess, idx, mhat, module, domain)
+        return self._predict(tess, idx, mhat, self._decoder(params), domain)
 
     # training -----------------------------------------------------------------------------------------------------
     def _scale_range(self, fields, domain, lo, hi):

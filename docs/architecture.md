@@ -96,26 +96,69 @@ cloud, or labels given by the caller.
 The certified recovery separates what a decoder must reproduce bit for bit from what it may compute on any platform.
 
 * The **base reconstruction** `v0` comes from the base codec's decode. A codec with `bit_exact_decode = True` (the Lorenzo
-  codec: integer arithmetic only) reproduces it exactly everywhere. A learned codec has `bit_exact_decode = False`: its
-  decoder agrees with its encoder on the same machine and library versions, another machine may differ by rounding.
+  codec: integer arithmetic only) reproduces it exactly everywhere. A learned codec has `bit_exact_decode = False`
+  (equality across machines is measured, not proven); what it reproduces elsewhere is set by its
+  `decoder_precision`, below.
 * Under the **offsets**, the default of a base with a residual grid, a decoder computes `p + (s q + o)` in float64 from the
   prediction `p`, the codes `q` and the offset `o` of the region and casts once. There is no solver and nothing to tolerate
   beyond `delta`; the `torch` backend gives the same values. Statement and proof:
   [certified_recovery_theory.md](certified_recovery_theory.md).
 * The **projection** is computed from `v0`, the weights, the targets and the box. `certify.project` is the numpy reference
   (float64). `teselado.learned.project.project_torch` computes the same projection in float64 with torch on `"cpu"` or
-  `"cuda"`, selected with `CertifiedCodec.decode(..., backend="torch", device="cuda")`. Only the projection moves to the
-  device; the base decode, the refinement and the targets stay on the CPU. A missing torch or device is an error, never a
-  silent fall back to numpy. The pointwise bound holds whatever multiplier a platform computes (see
+  `"cuda"`, selected with `CertifiedCodec.decode(..., backend="torch", device="cuda")`. `device` moves the projection
+  only; the network of a learned base moves with `base_device` (below), and the refinement and the targets stay on the
+  CPU. A missing torch or device is an error, never a silent fall back to numpy. The pointwise bound holds whatever multiplier a platform computes (see
   [certified_recovery_theory.md](certified_recovery_theory.md)).
 * Parity of the projection: torch on CPU matches numpy to 1e-12 of the range on every test field
   (`tests/learned/test_project_torch.py`, `test_torch_cpu_matches_numpy`); CUDA matches within the decoder tolerance `delta`
   (`test_torch_cuda_matches_numpy_within_delta`, which needs a GPU); the bound and the integrals hold on both
   (`test_decode_backend_torch_keeps_bound_and_integrals`).
-* A learned network is less reproducible than the projection: a FiLM sine decoder differed between a GPU and a CPU by up to
-  1.47e-7 of its output range (measured by the authors before release 0.01.000, float32, TF32 on or off), which is above
-  `delta` at `eps = 1e-4` of the range. Therefore a learned base always decodes on the CPU, and the cross-platform guarantee
-  covers the recovery (offsets or projection) given the base reconstruction.
+* **Learned codecs, double precision (the default).** `decoder_precision="double"` runs the network from the symbols to
+  the prediction in float64 and records that in the description. It is for decoding elsewhere: the rounding of float64 is
+  far below the decoder tolerance `delta` (at most 1e-6 of the range), so that the bound and the region integrals of a
+  learned base hold where another processor or a graphics card runs the decode. The encoder's own passes, which choose
+  the symbols, stay in float32: the symbols are transmitted, so they need no agreement between machines.
+* **Descriptions of earlier releases and `decoder_precision="single"`.** A header without the key was written in float32
+  and is read so, whatever the reading instance was made with. Another processor then rounds the network differently: the
+  values move by up to 1.2e-5 of the value range and exceed the bound by up to 2.6 % on trained models
+  ([issue 53](https://github.com/fsantibanezleal/CAOS_Teselado/issues/53)), which is above `delta`: the bound of such a
+  description holds on the machine and library versions that wrote it, and the guarantee across platforms covers the
+  recovery (offsets or projection) given the base reconstruction.
+* **Device.** `LearnedCodec.decode` and `decode_prefix` take `device` (`"cpu"`, default, or `"cuda"`) for the network of
+  a description in double precision; the wrappers' `decode` takes `base_device` and passes it to a learned base. A
+  description in single precision on `"cuda"` raises `ValueError`, as does a missing device. Deterministic mode is not
+  asked of CUDA, and no global torch setting is left changed.
+
+### What a decode moves between platforms, measured
+
+226 descriptions of 52 trained models of the product, written on a processor with AVX2, were decoded by a second process
+restricted to SSE4 instructions and, in double precision, on a graphics card (GeForce RTX 4070 Laptop, CUDA 13.2, torch
+2.16.0). They cover seven two-dimensional cases, two held-out validation fields of each (one on the mesh of 179,000
+nodes), at 1e-2 and 1e-4 of the value range; `set-field` stands for three models per case, of different patch or token
+sizes. A description is beyond the bound when any value departs from the source field by more than `eps`; the move is the
+largest difference from the encoder's own decode.
+
+| Codec | Descriptions | Beyond the bound: single, SSE4 | double, SSE4 | double, card | Largest move over the range: single, SSE4 | double, SSE4 | double, card |
+|---|---|---|---|---|---|---|---|
+| `ae-predictor` | 24 | 0 | 0 | 0 | 4.4e-07 | 0 | 0 |
+| `vqvae` | 24 | 10 | 0 | 0 | 6.8e-07 | 7.4e-16 | 3.0e-10 |
+| `fsq` | 24 | 9 | 0 | 0 | 7.7e-07 | 5.9e-16 | 7.6e-11 |
+| `rfsq` | 24 | 10 | 0 | 0 | 7.9e-07 | 4.4e-16 | 1.5e-10 |
+| `set-field` | 78 | 33 | 0 | 0 | 1.2e-05 | 8.1e-16 | 6.2e-16 |
+| `tessellation` | 26 | 0 | 0 | 0 | 3.4e-06 | 4.2e-16 | 3.1e-16 |
+| `tesela` | 26 | 0 | 0 | 0 | 3.6e-06 | 4.2e-16 | 3.1e-16 |
+
+In single precision 164 of the 226 descriptions change and 62 end beyond their bound, by up to 2.6 %; the largest move
+is above the decoder tolerance `delta` (at most 1e-6 of the range). In double precision every description stays inside its
+bound on both platforms. The predictions differ by about 1e-15 of the range, which is what the case stored in float64 (the
+lid-driven cavity) shows directly. A value stored in float32 changes only when its prediction lies at the boundary between
+two float32 numbers: of the 5,404,982 values of the other six cases, 1 changes on the SSE4 processor and 18 on the card,
+by 3.0e-10 of the range at most. The region integrals of the 26 `tesela` descriptions stay within 0.986 of `tau` on
+every platform. The payload hardly depends on the precision: the ratio of double to single is 1.000 in the median and
+between 0.997 and 1.011.
+
+Every row is in [data/decoder_precision_0_01_005.csv](data/decoder_precision_0_01_005.csv). The measurement says what these
+platforms do; it does not prove equality on every platform, which is why learned codecs keep `bit_exact_decode = False`.
 
 ## Determinism rules
 
@@ -123,13 +166,17 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
   the field, the domain, the parameters and (for learned codecs) the state.
 * Encoding twice, also in fresh processes and under different `PYTHONHASHSEED` and thread counts, gives identical bytes for
   the core codecs and the certified codec (tests `test_determinism_*`).
-* Every network forward pass inside `encode` and `decode` runs under `deterministic_cpu`: no gradients, deterministic
-  algorithms, one intra-op thread, float32 on the CPU.
+* Every network forward pass inside `encode` and `decode` on the CPU runs under `deterministic_cpu`: no gradients,
+  deterministic algorithms, one intra-op thread. The encoder's symbol choice is float32; the passes from the symbols to
+  the prediction are float64, or float32 for descriptions written in single precision. The encoder verifies the bound
+  with the very decode its header names.
 * A byte or state hash of a learned codec is reproducible on the machine and library versions that made it, not across
   machines: torch rounds differently across platforms, and a pinned hash recorded on Windows failed on the Linux runners
   ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)). The tests that pin such a hash carry a platform key
   `(sys.platform, platform.machine(), torch.__version__)` and skip elsewhere.
-* The torch thread count enters the pinned hashes: the learned tests set 2 threads (`tests/learned/conftest.py`).
+* The torch thread count enters the pinned hashes: the learned tests set 2 threads (`tests/learned/conftest.py`). The
+  fitted state of `patch-pca` comes from LAPACK's SVD, whose last bit moves with the number of BLAS threads (1.1e-16 of a
+  unit vector, measured with 1 to 16 threads): fit it once and distribute the state.
 * The Legendre codec orthonormalizes its basis by modified Gram-Schmidt run twice in a fixed column order (not LAPACK QR),
   so the signs of the columns are fixed by construction and the encoder and the decoder agree on any platform.
 * Domain hashes cover stored data only, never a value derived through the platform's math library.

@@ -166,8 +166,11 @@ the decoder rebuilds the base with it (`recording_base`; releases before 0.01.00
 For a patch with $l_n$ stages and for each prefix $r = 0..l_n$, the encoder computes the actual error of the very prediction
 the decoder will rebuild and stores its bound index:
 $$j_n^{(r)} = \text{bound\_index}\Big(\max_{i \in n}|u_i - p^{(r)}_i| + \delta_{\rm pre},\ \varepsilon\Big),\qquad \delta_{\rm pre} = 10^{-6}\,(\max u - \min u) \tag{5}$$
-where $\delta_{\rm pre}$ covers another machine's rounding of the network decode (measured by the authors before release
-0.01.000: a FiLM sine decoder on a GPU and on a CPU differed by up to $1.47\times10^{-7}$ of its output range). These indices form the `bounds`
+where $\delta_{\rm pre}$ covers another machine's rounding of the network decode (`PREFIX_DELTA_REL`). In double
+precision, the default, that rounding is that of float64, far inside the margin. In single precision
+(descriptions of earlier releases) it reaches $1.2\times10^{-5}$ of the value range on trained models
+([issue 53](https://github.com/fsantibanezleal/CAOS_Teselado/issues/53)), more than the margin: there the certified
+prefix bounds are those of the machine that wrote the description. These indices form the `bounds`
 stream. Because $B(j_n^{(r)}) \ge \max_i |u_i - p^{(r)}_i| + \delta_{\rm pre}$, a field decoded from the first $r$ stages of the
 symbols has every value within $B(j_n^{(r)})$ of the source (a patch with fewer than $r$ stages uses its own last prefix).
 

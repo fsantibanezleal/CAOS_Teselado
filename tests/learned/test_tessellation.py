@@ -623,7 +623,8 @@ def test_set_field_bytes_unchanged():
     for kind, want in golden.items():
         dom = make_domain(kind)
         x = field_on(dom, seed=70, stress=True)
-        codec = get("set-field", **PARAMS["set-field"]).init_untrained(lo=-3.0, hi=5.0, seed=0)
+        codec = get("set-field", decoder_precision="single", **PARAMS["set-field"])  # the earlier releases' bytes
+        codec.init_untrained(lo=-3.0, hi=5.0, seed=0)
         desc = codec.encode(x, dom, eps_of(x, 0.01))
         desc.header["codec"]["engine_version"] = PIN_ENGINE_VERSION
         del desc.header["crc32"]  # the pinned bytes predate the seal of the header
