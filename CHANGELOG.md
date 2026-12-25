@@ -2,7 +2,19 @@
 
 ## [Unreleased]
 
+## [0.01.006] - 2026-12-25
+
+Published to PyPI as `teselado` 0.1.6.
+
+### Added
+- The parameter `value_order` (`"morton"`, default, or `"stored"`) of `sz3` and `zfp`: the order in which the values of a mesh or a point cloud are given to the library. The header records only `"stored"`.
+- The parameter `side_order` (`"array"`, default, or `"reversed"`) of `sperr`. A header records `"array"`; one without the key is read as reversed.
+
+### Changed
+- `sperr` descriptions, alone and under `certified`, have other bytes than those of 0.01.005 (next entry). `side_order="reversed"` gives the earlier bytes. No other codec writes different bytes, and trained models stay current.
+
 ### Fixed
+- `sperr` gave the library the sides of the field in the reverse order, so a field whose sides differ was compressed scrambled: 2.583 bits per value instead of 0.370 on the 128 x 96 test field at 1e-2, 8.716 instead of 4.813 on the 3D one at 1e-3 (issue 63). The bound held. Rates of `sperr` measured with earlier releases have to be measured again; the row of `docs/codecs.md` is. Descriptions of earlier releases decode to the same values (`tests/codecs/pinned/external-*`).
 - The formulas of the README and of `docs/` are written in the two forms GitHub renders as they are (a fenced `math` block and the backtick inline form); 6 of 7 pages reached its renderer changed. `tests/test_docs_math.py` holds the forms (issue 58).
 - The figures `architecture.svg` and `pipeline.svg` show the conserving offsets, the mechanism of the certified recovery since 0.01.004, and set no text under 12 px; `certified_projection.svg` is drawn again from computed values, with its axis label inside the drawing.
 - `docs/codecs.md` says what the level ratio 2 of `running-budget` costs against finer ratios field by field: at most 1.0 percent on 70 of 72 pairs, 3.5 and 13.6 percent on two. The page gave 1.2 percent for a median.
