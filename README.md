@@ -80,38 +80,46 @@ here.
 
 ### 7. How the problem is modeled
 
-A field $u \in \mathbb{R}^N$ is sampled at points $x_i$ of a domain with quadrature weights $w_i > 0$ (cell volumes,
-$\cos(\text{lat})\,d\text{lat}\,d\text{lon}$, lumped triangle areas). A partition $P_1,\dots,P_R$ gives each region the weight
-$W_k = \sum_{i\in P_k} w_i$. A description $D$ is decoded to $\hat u = R(D)$ and must satisfy, for a user-chosen $\varepsilon$ and
-$\tau$,
+A field $`u \in \mathbb{R}^N`$ is sampled at points $`x_i`$ of a domain with quadrature weights $`w_i \gt 0`$ (cell volumes,
+$`\cos(\text{lat})\,d\text{lat}\,d\text{lon}`$, lumped triangle areas). A partition $`P_1,\dots,P_R`$ gives each region the weight
+$`W_k = \sum_{i\in P_k} w_i`$. A description $`D`$ is decoded to $`\hat u = R(D)`$ and must satisfy, for a user-chosen $`\varepsilon`$ and
+$`\tau`$,
 
-$$|\hat u_i - u_i| \le \varepsilon\ \ \forall i, \qquad \Big|\sum_{i\in P_k} w_i\,(\hat u_i - u_i)\Big| \le \tau\ \ \forall k. \tag{1}$$
+```math
+|\hat u_i - u_i| \le \varepsilon\ \ \forall i, \qquad \Big|\sum_{i\in P_k} w_i\,(\hat u_i - u_i)\Big| \le \tau\ \ \forall k. \tag{1}
+```
 
 The first is the pointwise bound; the second keeps the budget of every region (mass, energy) and, summed, of the domain.
 
-**Error-bounded coding.** Every codec ends with the same step: the decoder reproduces a prediction $p$ from what the
+**Error-bounded coding.** Every codec ends with the same step: the decoder reproduces a prediction $`p`$ from what the
 description holds, and the residual is coded by dual quantization at the bound,
-$$q_i = \operatorname{rint}\!\Big(\frac{u_i - p_i}{2\varepsilon}\Big),\qquad \hat u_i = p_i + 2\varepsilon\, q_i,\qquad |\hat u_i - u_i| \le \varepsilon, \tag{2}$$
-with $q$ entropy coded by a static-model asymmetric numeral system. Whatever float rounding leaves outside $\varepsilon$ goes to an
+```math
+q_i = \operatorname{rint}\!\Big(\frac{u_i - p_i}{2\varepsilon}\Big),\qquad \hat u_i = p_i + 2\varepsilon\, q_i,\qquad |\hat u_i - u_i| \le \varepsilon, \tag{2}
+```
+with $`q`$ entropy coded by a static-model asymmetric numeral system. Whatever float rounding leaves outside $`\varepsilon`$ goes to an
 `escapes` stream, found by decoding in the encoder.
 
 **Certified recovery.** With one integral a region and a base codec whose residual has a grid (`lorenzo`, the patch codecs,
-the learned codecs except `ae-predictor`), the base runs at $\varepsilon_q = \varepsilon - \delta - \sigma$ ($\delta$ the decoder
-tolerance, $\sigma$ arithmetic slack) and every region takes one of
-$K = \lfloor \varepsilon_q W_{\max} / \tau' \rfloor + 1$ offsets $o_j = (j - \lfloor K/2 \rfloor)\, s / K$ of its quantizer, with
-$s = 2\varepsilon_q$ and $W_k = \sum_{i \in P_k} w_i$:
-$$q_i = \operatorname{rint}\!\Big(\frac{u_i - p_i - o_{j(k)}}{s}\Big), \qquad v_i = p_i + \big(s\, q_i + o_{j(k)}\big). \tag{3}$$
-Every value keeps $|v_i - u_i| \le \varepsilon$, and some offset keeps $|\sum_{P_k} w_i (v_i - u_i)| \le \tau$. The indices travel in
+the learned codecs except `ae-predictor`), the base runs at $`\varepsilon_q = \varepsilon - \delta - \sigma`$ ($`\delta`$ the decoder
+tolerance, $`\sigma`$ arithmetic slack) and every region takes one of
+$`K = \lfloor \varepsilon_q W_{\max} / \tau' \rfloor + 1`$ offsets $`o_j = (j - \lfloor K/2 \rfloor)\, s / K`$ of its quantizer, with
+$`s = 2\varepsilon_q`$ and $`W_k = \sum_{i \in P_k} w_i`$:
+```math
+q_i = \operatorname{rint}\!\Big(\frac{u_i - p_i - o_{j(k)}}{s}\Big), \qquad v_i = p_i + \big(s\, q_i + o_{j(k)}\big). \tag{3}
+```
+Every value keeps $`|v_i - u_i| \le \varepsilon`$, and some offset keeps $`|\sum_{P_k} w_i (v_i - u_i)| \le \tau`$. The indices travel in
 an `offsets` stream. Where the offsets do not apply (another base, three functionals, or a projection parameter given),
-the base runs at a tighter bound and the decoder projects its output, inside a box of half-width $b = \beta\varepsilon$, onto the
+the base runs at a tighter bound and the decoder projects its output, inside a box of half-width $`b = \beta\varepsilon`$, onto the
 stored region integrals. Existence theorem, both mechanisms, proofs and measured cost:
 [docs/certified_recovery_theory.md](docs/certified_recovery_theory.md).
 
 **Tessellation by coded bits.** The optimal cost of a node of the candidate tree is
-$$J^*(n) = \chi(n) + \min\Big(\min_{l} J_{\rm leaf}(n,l),\ \sum_{c\in\text{children}(n)} J^*(c)\Big), \tag{4}$$
-where $J_{\rm leaf}(n,l)$ is the number of bits to code node $n$ as one patch with $l$ residual quantizers (symbols plus
-residual) and $\chi(n)$ is the one flag of a decision node. A bottom-up pass gives the tessellation of minimum total cost;
-each patch and prefix stores a bound $B(j) = \varepsilon\,2^{j/8}$ at least as large as the error of that prefix. Details:
+```math
+J^*(n) = \chi(n) + \min\Big(\min_{l} J_{\rm leaf}(n,l),\ \sum_{c\in\text{children}(n)} J^*(c)\Big), \tag{4}
+```
+where $`J_{\rm leaf}(n,l)`$ is the number of bits to code node $`n`$ as one patch with $`l`$ residual quantizers (symbols plus
+residual) and $`\chi(n)`$ is the one flag of a decision node. A bottom-up pass gives the tessellation of minimum total cost;
+each patch and prefix stores a bound $`B(j) = \varepsilon\,2^{j/8}`$ at least as large as the error of that prefix.
 The residual is coded as its codes or their differences, with one static table or with entropy classes named on a pruned
 tree; at the bounds measured that coding, not the learned symbols, gives most of the gain. Details:
 [docs/tessellation_theory.md](docs/tessellation_theory.md).
@@ -283,7 +291,7 @@ tests/                 core, codecs, certify, tessellate, learned
 | `Domain` | `teselado.domain` | The support of a field: `grid`, `latlon`, `mesh2d`, `pointcloud`; `weights()`, `points()`, `sha256()` |
 | `morton_encode`, `morton_decode` | `teselado.tree` | Morton keys of integer coordinates and back |
 | `RegionTree`, `KdTree`, `point_order` | `teselado.tree` | Quad or octree over a grid, median-split tree over points, the canonical scan order |
-| `dual_quantize`, `dequantize`, `verify_bound` | `teselado.quantize` | Integer codes at step $2\varepsilon$, back, and the indices that violate the bound |
+| `dual_quantize`, `dequantize`, `verify_bound` | `teselado.quantize` | Integer codes at step $`2\varepsilon`$, back, and the indices that violate the bound |
 | `lloyd` | `teselado.quantize` | Generalised Lloyd with codebook splitting |
 | `encode_ints`, `decode_ints`, `empirical_entropy_bits`, `put_varint`, `get_varint` | `teselado.entropy` | Static-model ANS coding of integer symbols, entropy, varints |
 | `Description`, `StreamSpec`, `DescriptionError`, `header_schema`, `make_header`, `make_description`, `MAGIC` | `teselado.description` | The container, its header schema and constructors |

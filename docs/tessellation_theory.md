@@ -18,85 +18,97 @@ CC BY 4.0); it is described in section 8.1.
 
 A fixed patch size spends the same symbols on a smooth region and on a front. The tessellation codec lets each region of
 the domain be one large patch or four (or two, on a k-d tree) smaller ones, and lets each patch store 0 to 4 residual
-quantizer levels. Symbols used here: $u$ the field, $p$ a prediction, $u - p$ the residual, $\varepsilon$ the bound, $s = 2\varepsilon$ the
-step of the residual's quantizer, $q$ its integer codes. The pointwise bound is held by an error-bounded residual after the prediction (the same final step as
-every patch codec, `code_residual`: the residual $u - p$ is dual-quantized at $\varepsilon$). Distortion is therefore
+quantizer levels. Symbols used here: $`u`$ the field, $`p`$ a prediction, $`u - p`$ the residual, $`\varepsilon`$ the bound, $`s = 2\varepsilon`$ the
+step of the residual's quantizer, $`q`$ its integer codes. The pointwise bound is held by an error-bounded residual after the prediction (the same final step as
+every patch codec, `code_residual`: the residual $`u - p`$ is dual-quantized at $`\varepsilon`$). Distortion is therefore
 fixed at the bound and the only quantity to minimize is the number of coded bits. The Lagrangian of rate-distortion
-optimization, $J = D + \lambda R$ (Sullivan and Wiegand 1998, reference 21), reduces to $J = R$ here.
+optimization, $`J = D + \lambda R`$ (Sullivan and Wiegand 1998, reference 21), reduces to $`J = R`$ here.
 
 ## 2. Candidate trees
 
 * **`quad`** on grids and latitude-longitude grids: the quadtree of `RegionTree` over the index space. A node of side
-  $s > p_{\max}$ is always split, a node of side $s \le p_{\min}$ is always a leaf. Nodes with $p_{\min} < s \le p_{\max}$
-  are *decision nodes* and carry one flag in the `tree` stream. Defaults $p_{\max} = 64$, $p_{\min} = 8$. Nodes are
+  $`s \gt p_{\max}`$ is always split, a node of side $`s \le p_{\min}`$ is always a leaf. Nodes with $`p_{\min} \lt s \le p_{\max}`$
+  are *decision nodes* and carry one flag in the `tree` stream. Defaults $`p_{\max} = 64`$, $`p_{\min} = 8`$. Nodes are
   indexed by Morton keys (reference 22).
 * **`kd`** on meshes and point clouds: the deterministic median-split `KdTree` (median on the widest axis, stable, ties by
-  index). A node of more than $l_{\max}$ points is always split, one of at most $l_{\min}$ points is always a leaf.
-  Defaults $l_{\max} = 1024$, $l_{\min} = 64$.
+  index). A node of more than $`l_{\max}`$ points is always split, one of at most $`l_{\min}`$ points is always a leaf.
+  Defaults $`l_{\max} = 1024`$, $`l_{\min} = 64`$.
 
 Node ids are pre-order indices, so the flag stream is the pre-order traversal restricted to decision nodes.
 
 ## 3. Per-patch normalization and the bound grid
 
-For a patch (a node $n$ with values $u_i$, $i \in n$) the encoder computes
+For a patch (a node $`n`$ with values $`u_i`$, $`i \in n`$) the encoder computes
 
-$$i_m = \operatorname{rint}\!\left(\frac{\bar u_n}{2\varepsilon}\right),\quad \hat m = 2\varepsilon\, i_m,\quad g = \max_i |u_i - \hat m|,$$
-$$j_g = \begin{cases} 0 & g \le \varepsilon \\ \min\!\big(255,\ \lceil 8\log_2 (g/\varepsilon)\rceil\big) & \text{otherwise}\end{cases},\qquad \hat g = \varepsilon\, 2^{j_g/8}\ (\hat g = 1 \text{ if } j_g = 0),\qquad y_i = \frac{u_i - \hat m}{\hat g}.$$
+```math
+i_m = \operatorname{rint}\!\left(\frac{\bar u_n}{2\varepsilon}\right),\quad \hat m = 2\varepsilon\, i_m,\quad g = \max_i |u_i - \hat m|,
+```
+```math
+j_g = \begin{cases} 0 & g \le \varepsilon \\ \min\!\big(255,\ \lceil 8\log_2 (g/\varepsilon)\rceil\big) & \text{otherwise}\end{cases},\qquad \hat g = \varepsilon\, 2^{j_g/8}\ (\hat g = 1 \text{ if } j_g = 0),\qquad y_i = \frac{u_i - \hat m}{\hat g}.
+```
 
-Here $\bar u_n$ is the patch mean, $\hat m$ its quantized value on the grid of width $2\varepsilon$, $g$ the largest deviation from
-it, and $\hat g$ the gain rounded **up** on a logarithmic grid, so $|y_i| \le 1$. The bound grid is
-$$B(j) = \varepsilon\, 2^{j/8},\quad j = 0, \dots, 255,\qquad \text{bound\_index}(e) = \min\{j : B(j) \ge e\} \tag{1}$$
-(`bound_value`, `bound_index`; an error index above 255 means $\varepsilon$ is too fine for the grid and the encoder raises).
+Here $`\bar u_n`$ is the patch mean, $`\hat m`$ its quantized value on the grid of width $`2\varepsilon`$, $`g`$ the largest deviation from
+it, and $`\hat g`$ the gain rounded **up** on a logarithmic grid, so $`|y_i| \le 1`$. The bound grid is
+```math
+B(j) = \varepsilon\, 2^{j/8},\quad j = 0, \dots, 255,\qquad \text{bound\_index}(e) = \min\{j : B(j) \ge e\} \tag{1}
+```
+(`bound_value`, `bound_index`; an error index above 255 means $`\varepsilon`$ is too fine for the grid and the encoder raises).
 Storing a bound index costs one symbol per patch and prefix, about one byte at most, instead of a float.
 
 ## 4. The network and the prefixes
 
-The network `ResidualSetField` takes a patch as a **set** of points (the coordinates mapped to $[-1,1]^2$ of the patch's
-bounding box, and the value $y$):
+The network `ResidualSetField` takes a patch as a **set** of points (the coordinates mapped to $`[-1,1]^2`$ of the patch's
+bounding box, and the value $`y`$):
 
 1. A set encoder: Fourier features of the coordinates concatenated with the value (references 17), a 3-layer MLP, masked
-   mean pooling and a layer norm, then a linear head to $z \in \mathbb{R}^6$. The patch scale
-   $\kappa = (\log_2 n - 6)/6$ ($n$ points in the patch) is concatenated to the pooled vector before the head.
-2. A residual finite scalar quantizer with $Q = 4$ stages and levels $(8,8,8,5,5,5)$ (references 14 and 15): stage $r$
-   quantizes what the earlier stages left, giving $\hat z_r$ and a digit per dimension; the prefix latent after $r$ stages is
-   $\hat z^{(r)} = \sum_{t \le r} \hat z_t$.
-3. A FiLM-conditioned sine decoder (references 18 and 19): three SIREN layers ($\omega_0 = 30$) on Fourier features of the
-   coordinate, each layer modulated by a linear map of $[\hat z^{(r)}; \kappa]$.
+   mean pooling and a layer norm, then a linear head to $`z \in \mathbb{R}^6`$. The patch scale
+   $`\kappa = (\log_2 n - 6)/6`$ ($`n`$ points in the patch) is concatenated to the pooled vector before the head.
+2. A residual finite scalar quantizer with $`Q = 4`$ stages and levels $`(8,8,8,5,5,5)`$ (references 14 and 15): stage $`r`$
+   quantizes what the earlier stages left, giving $`\hat z_r`$ and a digit per dimension; the prefix latent after $`r`$ stages is
+   $`\hat z^{(r)} = \sum_{t \le r} \hat z_t`$.
+3. A FiLM-conditioned sine decoder (references 18 and 19): three SIREN layers ($`\omega_0 = 30`$) on Fourier features of the
+   coordinate, each layer modulated by a linear map of $`[\hat z^{(r)}; \kappa]`$.
 
-The prediction with $r$ stages is
-$$p^{(r)}_i = \hat m + \hat g\,\operatorname{dec}\big(\hat z^{(r)}, \kappa; x_i\big), \qquad p^{(0)}_i = \hat m \tag{2}$$
-and the patch's own prediction is $p^{(l_n)}$ with $l_n \in \{0,\dots,4\}$ the number of stages it stores. The training loss is the sum over every prefix of the
-mean squared error of $p^{(r)}$ against $y$ over the unmasked points, $\sum_r \text{MSE}(p^{(r)}, y)$ (`_train_loss`). Every prefix of the symbols therefore decodes to a usable prediction.
+The prediction with $`r`$ stages is
+```math
+p^{(r)}_i = \hat m + \hat g\,\operatorname{dec}\big(\hat z^{(r)}, \kappa; x_i\big), \qquad p^{(0)}_i = \hat m \tag{2}
+```
+and the patch's own prediction is $`p^{(l_n)}`$ with $`l_n \in \{0,\dots,4\}`$ the number of stages it stores. The training loss is the sum over every prefix of the
+mean squared error of $`p^{(r)}`$ against $`y`$ over the unmasked points, $`\sum_r \text{MSE}(p^{(r)}, y)`$ (`_train_loss`). Every prefix of the symbols therefore decodes to a usable prediction.
 
 ## 5. The cost of a leaf
 
-With the symbols of every candidate node and level computed once, `leaf_cost_parts` prices a node $n$ as one leaf with $l$
+With the symbols of every candidate node and level computed once, `leaf_cost_parts` prices a node $`n`$ as one leaf with $`l`$
 stages from static models of each stream:
-$$J_{\rm leaf}(n,l) = c_{\rm levels}(l) + c_{\rm means}(i_m - i_m^{\rm parent}) + c_{\rm gains}(j_g) + c_{\rm bounds}(j^{(0..l)}) + \sum_{t<l} c_{t}(\text{digits}) + c_{\rm residual}\big(u - p^{(l)}\big) \tag{3}$$
-where each $c_\bullet(a) = -\log_2\dfrac{c(a) + 1}{\sum c + |A|}$ is the cost of symbol $a$ under the add-one smoothed counts of its
-stream (a symbol outside the alphabet costs $-\log_2 \frac{1}{\sum c + |A| + 1}$), and the residual term is the cost of the
-dual-quantized codes of $u - p^{(l)}$ at $\varepsilon$. A leaf with $l = 0$ stores no digits and its gain is canonically 0. The
+```math
+J_{\rm leaf}(n,l) = c_{\rm levels}(l) + c_{\rm means}(i_m - i_m^{\rm parent}) + c_{\rm gains}(j_g) + c_{\rm bounds}(j^{(0..l)}) + \sum_{t \lt l} c_{t}(\text{digits}) + c_{\rm residual}\big(u - p^{(l)}\big) \tag{3}
+```
+where each $`c_\bullet(a) = -\log_2\dfrac{c(a) + 1}{\sum c + |A|}`$ is the cost of symbol $`a`$ under the add-one smoothed counts of its
+stream (a symbol outside the alphabet costs $`-\log_2 \frac{1}{\sum c + |A| + 1}`$), and the residual term is the cost of the
+dual-quantized codes of $`u - p^{(l)}`$ at $`\varepsilon`$. A leaf with $`l = 0`$ stores no digits and its gain is canonically 0. The
 means are coded as differences to the parent's mean index, the proxy used while the leaf order is not yet known.
 
 ### 5.1 The two forms of the residual
 
-Under `residual_coding="adaptive"` (the default of `tessellation` from release 0.01.004) the residual codes $q$ of a
-candidate node can be priced as they are or as their first differences, $\Delta q$: the difference along every axis of the
+Under `residual_coding="adaptive"` (the default of `tessellation` from release 0.01.004) the residual codes $`q`$ of a
+candidate node can be priced as they are or as their first differences, $`\Delta q`$: the difference along every axis of the
 grid, zeros outside it (on meshes and point clouds, along the order of `point_order`). Neighbouring codes of a patch
 prediction's residual often stay correlated, and differencing removes that; when the prediction is good the codes are
 almost all zeros, and differencing zeros and ones adds symbols. Neither form always wins, so both are priced.
 
 The differences of a candidate node are not defined by the node alone: its first value needs a neighbour outside the patch,
-which belongs to another leaf of an unknown tessellation. `differenced` therefore builds, for every tree depth $d$ and
-level $l$, a full array of codes: each cell holds the codes of the deepest candidate node of depth at most $d$ that holds it,
+which belongs to another leaf of an unknown tessellation. `differenced` therefore builds, for every tree depth $`d`$ and
+level $`l`$, a full array of codes: each cell holds the codes of the deepest candidate node of depth at most $`d`$ that holds it,
 and, where no such node exists, of the shallowest deeper one. It differences that array once and reads the values of the
-nodes of depth $d$ back. The prices are therefore estimates of what the differences of a mixed tessellation will cost.
+nodes of depth $`d`$ back. The prices are therefore estimates of what the differences of a mixed tessellation will cost.
 
 ## 6. Optimal tree pruning
 
-Let $\chi(n) = 1$ if $n$ is a decision node (one flag) and 0 otherwise. The optimal cost of the subtree of $n$ is
-$$J^*(n) = \chi(n) + \min\Big( \min_l J_{\rm leaf}(n,l),\ J_{\rm split}(n) \Big),\qquad J_{\rm split}(n) = \sum_{c \in \operatorname{children}(n)} J^*(c), \tag{4}$$
-with $J_{\rm leaf} = \infty$ for nodes that must be split and $J_{\rm split} = \infty$ for nodes that cannot be split. A tie keeps the
+Let $`\chi(n) = 1`$ if $`n`$ is a decision node (one flag) and 0 otherwise. The optimal cost of the subtree of $`n`$ is
+```math
+J^*(n) = \chi(n) + \min\Big( \min_l J_{\rm leaf}(n,l),\ J_{\rm split}(n) \Big),\qquad J_{\rm split}(n) = \sum_{c \in \operatorname{children}(n)} J^*(c), \tag{4}
+```
+with $`J_{\rm leaf} = \infty`$ for nodes that must be split and $`J_{\rm split} = \infty`$ for nodes that cannot be split. A tie keeps the
 leaf. `prune` evaluates (4) bottom-up in one pass and returns the leaves, their levels and the per-node costs; it
 is the exact minimum of the total over all tessellations of the candidate tree (the test compares it with an exhaustive
 search on a quad 64 x 64 tree and a k-d tree of 4096 points). It is the generalized BFOS pruning of a coding tree
@@ -116,19 +128,19 @@ while the coder may use several classes (section 8.1). A fixed tree has no decis
 one patch scale, so on a field with one localized feature (a narrow bump on a flat background) the estimate can favour a
 tessellation that codes more bits than the single patch of 64 does. The parameter `tree_guard` (default true) removes
 the gap by construction. With `adapt_tree`, `encode` also codes the field with each fixed tree of the patch range
-$\mathcal S = \{p_{\min}, 2p_{\min}, \dots, p_{\max}\}$ on grids and latitude-longitude grids, and
-$\{l_{\min}, 2 l_{\min}, \dots\}$ up to $l_{\max}$, with $l_{\max}$ itself when the doubling skips it, on meshes and point
+$`\mathcal S = \{p_{\min}, 2p_{\min}, \dots, p_{\max}\}`$ on grids and latitude-longitude grids, and
+$`\{l_{\min}, 2 l_{\min}, \dots\}`$ up to $`l_{\max}`$, with $`l_{\max}`$ itself when the doubling skips it, on meshes and point
 clouds, and returns the description with the fewest payload bits. Each fixed candidate is what the codec of the same
 weights with `adapt_tree=False` and `fixed_patch=s` writes: its own candidate tree, per-node pass, level choice and
 header, each priced both ways under `adaptive`. A tie keeps the pruned tree priced on codes, then the pruned tree priced on
 differences, then the smaller patch.
 
-*Claim.* Let $B(d)$ be the payload bits of a description $d$ and $d_s$ the description of the fixed codec with patch $s$.
-The guarded description $d^\star$ satisfies $B(d^\star) = \min\big(B(d_{\rm pruned}), \min_{s \in \mathcal S} B(d_s)\big)$, so
-$B(d^\star) \le B(d_s)$ for every $s \in \mathcal S$ and $B(d^\star) \le B(d_{\rm pruned})$. *Proof by construction.* The
-candidate set contains $d_{\rm pruned}$ and every $d_s$, each produced by the code path the standalone codec runs, and
-the encoder returns an element of the set of least $B$; a minimum over a finite set is at most each of its elements. The
-kept $d_s$ is the very object the fixed codec returns, so it is byte-identical to it, decodes within the bound and carries
+*Claim.* Let $`B(d)`$ be the payload bits of a description $`d`$ and $`d_s`$ the description of the fixed codec with patch $`s`$.
+The guarded description $`d^\star`$ satisfies $`B(d^\star) = \min\big(B(d_{\rm pruned}), \min_{s \in \mathcal S} B(d_s)\big)`$, so
+$`B(d^\star) \le B(d_s)`$ for every $`s \in \mathcal S`$ and $`B(d^\star) \le B(d_{\rm pruned})`$. *Proof by construction.* The
+candidate set contains $`d_{\rm pruned}`$ and every $`d_s`$, each produced by the code path the standalone codec runs, and
+the encoder returns an element of the set of least $`B`$; a minimum over a finite set is at most each of its elements. The
+kept $`d_s`$ is the very object the fixed codec returns, so it is byte-identical to it, decodes within the bound and carries
 the prefix bounds of that codec. The claim is about the fixed trees of the range only, not about every tessellation:
 the pruned tree is still the minimum of the estimate over all tessellations of the candidate tree.
 Since every candidate's residual is written in its cheapest form, the plain one among them, the adaptive description is
@@ -136,10 +148,10 @@ never larger than the plain one of the same field. A header written with
 a kept fixed tree states `adapt_tree: false` and its `fixed_patch`, which the decoder reads; a header without
 `tree_guard` decodes as before, and `tree_guard=false` writes the header and the bytes of the releases before the guard.
 
-*Cost.* The encoder runs the pass of Section 5 over the candidate nodes of $1 + |\mathcal S|$ trees instead of one (five
-trees on a grid with $p_{\min}=8$, $p_{\max}=64$, six on a mesh with $l_{\min}=64$, $l_{\max}=1024$); the decoder is
+*Cost.* The encoder runs the pass of Section 5 over the candidate nodes of $`1 + |\mathcal S|`$ trees instead of one (five
+trees on a grid with $`p_{\min}=8`$, $`p_{\max}=64`$, six on a mesh with $`l_{\min}=64`$, $`l_{\max}=1024`$); the decoder is
 unchanged. Where the encode time matters, `tree_guard=False` restores the single pass. On the untrained fixture codec at
-$64 \times 64$ (eps $10^{-2}$ and $10^{-3}$ of the range, `tests/learned/test_tree_guard.py`, which codes the residual
+$`64 \times 64`$ (eps $`10^{-2}`$ and $`10^{-3}`$ of the range, `tests/learned/test_tree_guard.py`, which codes the residual
 `plain`) the payload bits are:
 
 | Field | eps | Pruned | Fixed 8, 16, 32, 64 | Guarded (kept) |
@@ -163,21 +175,23 @@ the decoder rebuilds the base with it (`recording_base`; releases before 0.01.00
 
 ## 7. Certified prefixes
 
-For a patch with $l_n$ stages and for each prefix $r = 0..l_n$, the encoder computes the actual error of the very prediction
+For a patch with $`l_n`$ stages and for each prefix $`r = 0..l_n`$, the encoder computes the actual error of the very prediction
 the decoder will rebuild and stores its bound index:
-$$j_n^{(r)} = \text{bound\_index}\Big(\max_{i \in n}|u_i - p^{(r)}_i| + \delta_{\rm pre},\ \varepsilon\Big),\qquad \delta_{\rm pre} = 10^{-6}\,(\max u - \min u) \tag{5}$$
-where $\delta_{\rm pre}$ covers another machine's rounding of the network decode (`PREFIX_DELTA_REL`). In double
+```math
+j_n^{(r)} = \text{bound\_index}\Big(\max_{i \in n}|u_i - p^{(r)}_i| + \delta_{\rm pre},\ \varepsilon\Big),\qquad \delta_{\rm pre} = 10^{-6}\,(\max u - \min u) \tag{5}
+```
+where $`\delta_{\rm pre}`$ covers another machine's rounding of the network decode (`PREFIX_DELTA_REL`). In double
 precision, the default, that rounding is that of float64, far inside the margin. In single precision
-(descriptions of earlier releases) it reaches $1.2\times10^{-5}$ of the value range on trained models
+(descriptions of earlier releases) it reaches $`1.2\times10^{-5}`$ of the value range on trained models
 ([issue 53](https://github.com/fsantibanezleal/CAOS_Teselado/issues/53)), more than the margin: there the certified
 prefix bounds are those of the machine that wrote the description. These indices form the `bounds`
-stream. Because $B(j_n^{(r)}) \ge \max_i |u_i - p^{(r)}_i| + \delta_{\rm pre}$, a field decoded from the first $r$ stages of the
-symbols has every value within $B(j_n^{(r)})$ of the source (a patch with fewer than $r$ stages uses its own last prefix).
+stream. Because $`B(j_n^{(r)}) \ge \max_i |u_i - p^{(r)}_i| + \delta_{\rm pre}`$, a field decoded from the first $`r`$ stages of the
+symbols has every value within $`B(j_n^{(r)})`$ of the source (a patch with fewer than $`r`$ stages uses its own last prefix).
 
 The description header lists progressive **prefixes** (level, number of leading streams, their payload bits, and a bound).
-The bound of level $q$ is the maximum over patches of $B(j)$ of the prefix, then a suffix maximum is taken so that bounds do
+The bound of level $`q`$ is the maximum over patches of $`B(j)`$ of the prefix, then a suffix maximum is taken so that bounds do
 not increase with the level. The container check enforces this (prefix levels increase; stream counts and bits do not
-decrease; bounds do not increase). `Description.truncate(n)` keeps the first $n$ streams and the prefixes they cover;
+decrease; bounds do not increase). `Description.truncate(n)` keeps the first $`n`$ streams and the prefixes they cover;
 `TessellationCodec.decode_prefix(description, domain, level)` decodes it; `prefix_bounds` returns the certified bound of every
 value; `inspect` returns the leaves, quantizers, means, gains, bounds and the ideal bits of every stream for visualization.
 
@@ -199,7 +213,7 @@ stream and one prefix, whose prediction is the patch means alone. To keep symbol
 ## 8. Streams
 
 In this order: `tree` (raw, pre-order flags of the decision nodes, padded to a byte), `levels`, `means` (differences of the
-mean index to the previous leaf), `gains`, `bounds`, `symbols.q0` to `symbols.q3` (six digits per leaf with $l_n > q$),
+mean index to the previous leaf), `gains`, `bounds`, `symbols.q0` to `symbols.q3` (six digits per leaf with $`l_n \gt q`$),
 `residual`, `escapes`. The `symbols.q<k>` streams exist only up to the deepest level any leaf uses; a field on which the
 adaptive choice stores no quantizer has no symbol stream and one prefix. The `residual` stream is `ans-static` (one table,
 the plain form) or `ans-classes`, which names how it is coded ([byte layout](container.md#the-classed-residual-ans-classes)).
@@ -210,23 +224,27 @@ The spread of the residual symbols changes across a field, and one static table 
 tables are sent and a tree over the array (binary in 1-D, quad in 2-D, oct in 3-D; cells of 16 to 1024 values, 4 to 64 and
 4 to 32 a side) names the table of every leaf. The object to minimize is the total
 
-$$\text{bits} = \text{bits of the map (split flags and leaf classes)} + \sum_{c=1}^{C} \text{bits of the symbols of class } c .$$
+```math
+\text{bits} = \text{bits of the map (split flags and leaf classes)} + \sum_{c=1}^{C} \text{bits of the symbols of class } c .
+```
 
-With the tables $P_c$ and the class frequencies $\pi_c$ fixed, the exact minimum over trees and classes is a bottom-up pass:
+With the tables $`P_c`$ and the class frequencies $`\pi_c`$ fixed, the exact minimum over trees and classes is a bottom-up pass:
 
-$$J(n) = \min_c \Big(\sum_{i\in n} -\log_2 P_c(x_i) - \log_2 \pi_c\Big) \ \ \text{at the finest cells},\qquad J(n) = 1 + \min\Big(\min_c(\cdot),\ \sum_{\text{children}} J\Big) \ \ \text{above them},$$
+```math
+J(n) = \min_c \Big(\sum_{i\in n} -\log_2 P_c(x_i) - \log_2 \pi_c\Big) \ \ \text{at the finest cells},\qquad J(n) = 1 + \min\Big(\min_c(\cdot),\ \sum_{\text{children}} J\Big) \ \ \text{above them},
+```
 
-the 1 being the flag of the node. The encoder **alternates** this pruning with the re-estimation of every $P_c$ from the
-symbols assigned to it and of $\pi_c$ from the leaves, up to eight rounds, stopping when no cell changes class. The costs are
+the 1 being the flag of the node. The encoder **alternates** this pruning with the re-estimation of every $`P_c`$ from the
+symbols assigned to it and of $`\pi_c`$ from the leaves, up to eight rounds, stopping when no cell changes class. The costs are
 fixed-point integers over symbols clipped to -40..40, so the search is deterministic. It starts from the nodes of the
-second or of the fourth level classed by the quantiles of their mean magnitude, and tries $C = 2, 4, 8$. The alternation
+second or of the fourth level classed by the quantiles of their mean magnitude, and tries $`C = 2, 4, 8`$. The alternation
 can only stop at a point it cannot improve itself: it is a local search, with no guarantee of the global minimum of the
 total, which is why several starts and class counts are tried and the **real bytes** decide. The candidates are the codes or
 their differences, each with one table or with classes, and the plain form is always among them, so the adaptive payload is
 never longer than the plain one.
 
 The figure shows rows 16 to 79 and columns 160 to 223 of the sample `val-22-00050`, coded by Lorenzo's differences of the
-codes at $\varepsilon$ equal to $10^{-3}$ of the range of the whole field: one table takes 1350 bytes; the header and the map take
+codes at $`\varepsilon`$ equal to $`10^{-3}`$ of the range of the whole field: one table takes 1350 bytes; the header and the map take
 32 and the two classes 1118, 1150 bytes in all (0.85), with 49 leaves. 2960 values are in the class of small symbols
 (24 bytes) and 1136 in the other (1094 bytes).
 
