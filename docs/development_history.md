@@ -161,13 +161,13 @@ were checked against arXiv, Crossref and the PVLDB PDF.
 `teselado.learned.project.project_torch`, beside the numpy reference. Why: the certified bound has to hold on the decoder
 platforms the product measures (the CPU reference, the CUDA decoder, the browser), and a CUDA decoder is the place a
 platform difference appears. The K = 1 exact solve and the K = 3 semismooth Newton were ported with the same constants (50
-iterations, tolerance $10^{-12}$, Armijo $10^{-4}$); the per-region sums use `torch.segment_reduce` over a stable label
+iterations, tolerance $`10^{-12}`$, Armijo $`10^{-4}`$); the per-region sums use `torch.segment_reduce` over a stable label
 order, so the CUDA path has no atomics and is deterministic. The core stays torch-free.
 
-Measured (`tests/learned/test_project_torch.py`): torch on CPU matches numpy to $10^{-12}$ of the range on every test field;
+Measured (`tests/learned/test_project_torch.py`): torch on CPU matches numpy to $`10^{-12}`$ of the range on every test field;
 CUDA matches within the decoder tolerance `delta`; the bound and the integrals hold on both. Two notes: for
-K = 3 a region whose target is out of reach has a multiplier that diverges (about $10^{11}$) and two correct implementations
-then differ by $5\times10^{-7}$ in $v$ at values where $\phi^T\lambda$ crosses zero (measured by the authors with release
+K = 3 a region whose target is out of reach has a multiplier that diverges (about $`10^{11}`$) and two correct implementations
+then differ by $`5\times10^{-7}`$ in $`v`$ at values where $`\phi^T\lambda`$ crosses zero (measured by the authors with release
 0.01.000), so only the bound is a contract there and the
 codec makes such regions exact by refinement; and a zarr/numcodecs plugin of one test environment broke pytest at
 start-up unless `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` is set. See [architecture.md](architecture.md) (decoder platforms).
@@ -185,7 +185,9 @@ develop CI failed on `test_set_field_bytes_unchanged` after #7 because torch rou
 
 Quad and k-d candidate trees pruned bottom-up on coded bits,
 
-$$J^*(n) = \chi(n) + \min\big(\min_l J_{\rm leaf}(n,l),\ \textstyle\sum_{c} J^*(c)\big),$$
+```math
+J^*(n) = \chi(n) + \min\big(\min_l J_{\rm leaf}(n,l),\ \textstyle\sum_{c} J^*(c)\big),
+```
 
 a residual set-field network with patch-scale conditioning, per-patch per-prefix certified bounds on a logarithmic grid, the
 `tesela` certified codec on top of it, `Description.truncate`, a default `Codec.decode_prefix` and `residual_codes`. Why:
@@ -199,7 +201,7 @@ with release 0.01.000). Current figures: [tessellation_theory.md](tessellation_t
 ### #6 Mean-anchored base (merge 8b8cb47, 2026-12-18; commits 6a61402, d5c6c33, 673db63)
 
 The `anchor` parameter of `certified` (`none`, `means`, `auto`, default `auto`): the description first carries the region
-means at step $2b$ and the base codes the field minus that anchor. Why: on the first real case (a field that is mostly a
+means at step $`2b`$ and the base codes the field minus that anchor. Why: on the first real case (a field that is mostly a
 near-constant background) the certified recovery cost 2.59, 1.37 and 1.20 times Lorenzo's rate at three bounds (measured by
 the authors with release 0.01.000 on 36 held-out fields), because Lorenzo's frozen errors on the background put every block
 integral off by about 49 tolerances. With the anchor six fields measured 1.419, 1.189 and 1.080 against 2.438, 1.477 and
@@ -259,7 +261,7 @@ written by the encoder and checked on read; all 300 flips are then refused. See 
 The design of the package is part of the product Tesela (https://github.com/fsantibanezleal/CAOS_Tesela). Its research was
 run on 2026-12-18 in five streams (established codecs, learned codecs, domains and constraints, datasets, executive context)
 with two probes, both run before release 0.01.000 and measured by the authors: the decoder reproducibility probe (a
-sine-activation decoder differs between a GPU and a CPU by at most $1.47\times10^{-7}$ of its output range) and the
+sine-activation decoder differs between a GPU and a CPU by at most $`1.47\times10^{-7}`$ of its output range) and the
 conservative recovery probe (see [certified_recovery_theory.md](certified_recovery_theory.md), section 8). The works the
 methods rest on are in [references.md](references.md).
 

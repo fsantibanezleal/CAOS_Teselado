@@ -10,19 +10,19 @@
   <text x="24" y="62" font-size="13" font-weight="700" fill="#79c0ff">ENCODE</text>
   <rect x="24" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
   <text x="99" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">field + domain</text>
-  <text x="99" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">eps (and tau)</text>
+  <text x="99" y="114" text-anchor="middle" font-size="12" fill="#c9d1d9">eps (and tau)</text>
   <rect x="204" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
   <text x="279" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">predict</text>
-  <text x="279" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">codec streams (_encode)</text>
+  <text x="279" y="114" text-anchor="middle" font-size="12" fill="#c9d1d9">codec streams (_encode)</text>
   <rect x="384" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
   <text x="459" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">quantize residual</text>
-  <text x="459" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">bins of width 2 eps, ANS</text>
+  <text x="459" y="114" text-anchor="middle" font-size="12" fill="#c9d1d9">bins of width 2 eps, ANS</text>
   <rect x="564" y="72" width="150" height="62" rx="6" fill="#161b22" stroke="#d29922" stroke-width="2"/>
   <text x="639" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">verify</text>
-  <text x="639" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">decode in process, check eps</text>
+  <text x="639" y="114" text-anchor="middle" font-size="12" fill="#c9d1d9">decode here, check eps</text>
   <rect x="744" y="72" width="116" height="62" rx="6" fill="#161b22" stroke="#d29922" stroke-width="2"/>
   <text x="802" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">escapes</text>
-  <text x="802" y="114" text-anchor="middle" font-size="11" fill="#c9d1d9">exact values</text>
+  <text x="802" y="114" text-anchor="middle" font-size="12" fill="#c9d1d9">exact values</text>
   <path d="M174 103 L204 103" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
   <path d="M354 103 L384 103" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
   <path d="M534 103 L564 103" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
@@ -47,19 +47,19 @@
   <text x="24" y="290" font-size="13" font-weight="700" fill="#ffa657">DECODE</text>
   <rect x="24" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
   <text x="99" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">from_bytes</text>
-  <text x="99" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">schema, CRC-32, rules</text>
+  <text x="99" y="342" text-anchor="middle" font-size="12" fill="#c9d1d9">schema, CRC-32, rules</text>
   <rect x="204" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
   <text x="279" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">check</text>
-  <text x="279" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">codec id, domain hash</text>
+  <text x="279" y="342" text-anchor="middle" font-size="12" fill="#c9d1d9">codec id, domain hash</text>
   <rect x="384" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
-  <text x="459" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">reconstruct v0</text>
-  <text x="459" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">prediction + residual</text>
+  <text x="459" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">prediction + residual</text>
+  <text x="459" y="342" text-anchor="middle" font-size="12" fill="#c9d1d9">with the region offset</text>
   <rect x="564" y="300" width="150" height="62" rx="6" fill="#161b22" stroke="#f0883e" stroke-width="1.5"/>
   <text x="639" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">escapes</text>
-  <text x="639" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">exact values restored</text>
+  <text x="639" y="342" text-anchor="middle" font-size="12" fill="#c9d1d9">exact values restored</text>
   <rect x="744" y="300" width="116" height="62" rx="6" fill="#161b22" stroke="#bc8cff" stroke-width="2"/>
   <text x="802" y="324" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">project</text>
-  <text x="802" y="342" text-anchor="middle" font-size="11" fill="#c9d1d9">certified only</text>
+  <text x="802" y="342" text-anchor="middle" font-size="12" fill="#c9d1d9">base without a grid</text>
   <path d="M174 331 L204 331" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
   <path d="M354 331 L384 331" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
   <path d="M534 331 L564 331" stroke="#8b949e" stroke-width="2" marker-end="url(#a)"/>
@@ -68,6 +68,6 @@
 
   <rect x="24" y="390" width="832" height="66" rx="8" fill="#161b22" stroke="#30363d"/>
   <text x="40" y="412" font-size="12" fill="#e6edf3">Pointwise bound: |decoded - source| at most eps at every value, verified at encode, also after the cast to the source dtype.</text>
-  <text x="40" y="432" font-size="12" fill="#e6edf3">Certified codecs add: v = v0 + clip(lambda, -b, b) per region, so the bound holds whatever lambda a platform computes.</text>
-  <text x="40" y="450" font-size="12" fill="#e6edf3">The region integrals are within tau when every region is feasible; the encoder refines the regions that are not.</text>
+  <text x="40" y="432" font-size="12" fill="#e6edf3">Certified codecs shift the residual grid of each region by one of K offsets: its integral is within tau, under the same bound.</text>
+  <text x="40" y="450" font-size="12" fill="#e6edf3">A base without a residual grid is projected: v = v0 + clip(lambda, -b, b) per region, inside the box of every value.</text>
 </svg>

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- The formulas of the README and of `docs/` are written in the two forms GitHub renders as they are (a fenced `math` block and the backtick inline form); 6 of 7 pages reached its renderer changed. `tests/test_docs_math.py` holds the forms (issue 58).
+- The figures `architecture.svg` and `pipeline.svg` show the conserving offsets, the mechanism of the certified recovery since 0.01.004, and set no text under 12 px; `certified_projection.svg` is drawn again from computed values, with its axis label inside the drawing.
+
 ## [0.01.005] - 2026-12-25
 
 Published to PyPI as `teselado` 0.1.5.

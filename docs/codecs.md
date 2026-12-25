@@ -45,14 +45,14 @@ and `tests/codecs/test_patch_codecs.py` assert it on their 2D fields.
 
 ### `lorenzo`
 
-Dual quantization, `q = rint(x / (2 eps))` as int64 (it raises `ValueError` beyond $2^{52}$, a bound too fine for float64),
+Dual quantization, `q = rint(x / (2 eps))` as int64 (it raises `ValueError` beyond $`2^{52}`$, a bound too fine for float64),
 then the first difference along every axis (the Lorenzo predictor by inclusion-exclusion in 1D, 2D and 3D, exact in int64).
 Meshes and point clouds are scanned in `point_order(domain)` (Morton order) and use the 1D form. Decoding is a cumulative
 sum along each axis. The predictor is that of reference 52 of [references.md](references.md), the quantization before the
 prediction that of reference 53, the error-bounded structure that of reference 1.
 
 * Parameters: `order` = 1 (the only value).
-* `value_grid = True`: every value it does not escape decodes to exactly $2\varepsilon\operatorname{rint}(x / 2\varepsilon)$, which is what lets the projection of `certified` shift its grid per region (`offsets`).
+* `value_grid = True`: every value it does not escape decodes to exactly $`2\varepsilon\operatorname{rint}(x / 2\varepsilon)`$, which is what lets the projection of `certified` shift its grid per region (`offsets`).
 * `residual_grid = True` (also `legendre`, `patch-pca`, `shape-gain-vq`, `vqvae`, `fsq`, `rfsq`, `set-field` and
   `tessellation`): every value it does not escape decodes to `cast(p + 2 eps q)`, `p` a prediction rebuilt without the
   codes `q`. `residual_parts(description, domain)` returns `(p, q)`, `residual_stream(q, domain)` the `residual` stream
@@ -60,7 +60,7 @@ prediction that of reference 53, the error-bounded structure that of reference 1
   any codec with `residual_coding="adaptive"`, the scan layout over which differences are taken). The external codecs and the wrappers have no residual grid and raise `ValueError`.
 * `residual_coding`: `"plain"` (default) or `"adaptive"` ([Coding the residual](#coding-the-residual)).
 * Streams: `residual` (role residual, coder ans-static or ans-classes), `escapes`.
-* Guarantee: $|x - \hat x| \le \varepsilon$, verified by the base class; with $\varepsilon$ below one ulp of the source dtype the
+* Guarantee: $`|x - \hat x| \le \varepsilon`$, verified by the base class; with $`\varepsilon`$ below one ulp of the source dtype the
   values that cannot be represented go to the escapes.
 
 ### `zstd`
@@ -139,8 +139,8 @@ residual. They are pure numpy.
 
 Patch means, then the leading principal directions of the mean-removed patches, then the residual. `fit` keeps the right
 singular vectors (float64, sign fixed so the largest entry is positive) of the mean-removed training patches. For each
-field the encoder tries every number of components $k \in \{0,1,2,4,8,16,32\}$ up to `max_components` and every coefficient
-step in $\{0.5, 1, 2, 4\}\times\varepsilon\times\text{patch}$ and keeps the pair with the fewest payload bits, written in the
+field the encoder tries every number of components $`k \in \{0,1,2,4,8,16,32\}`$ up to `max_components` and every coefficient
+step in $`\{0.5, 1, 2, 4\}\times\varepsilon\times\text{patch}`$ and keeps the pair with the fewest payload bits, written in the
 two-byte `side` stream.
 
 * Parameters: `patch` = 8, `max_components` = 32 (and `state_sha256` once a state is loaded).
@@ -149,9 +149,9 @@ two-byte `side` stream.
 
 ### `shape-gain-vq` (trainable)
 
-Shape-gain vector quantization: the patch mean, a gain $\hat g = \operatorname{round}(g / (\varepsilon P))$ and the codeword of
-largest inner product, prediction $\hat m + \hat g \cdot \text{codeword}$, then the residual. `fit` runs the generalised Lloyd
-algorithm (`quantize.lloyd`, reference 23) with $2^{\text{codebook\_bits}}$ codes on the unit-norm mean-removed training patches
+Shape-gain vector quantization: the patch mean, a gain $`\hat g = \operatorname{round}(g / (\varepsilon P))`$ and the codeword of
+largest inner product, prediction $`\hat m + \hat g \cdot \text{codeword}`$, then the residual. `fit` runs the generalised Lloyd
+algorithm (`quantize.lloyd`, reference 23) with $`2^{\text{codebook\_bits}}`$ codes on the unit-norm mean-removed training patches
 and renormalizes the codewords, so the inner-product choice is the nearest codeword. A patch whose gain code is zero carries
 no shape, so `symbols.index` holds one index per patch with a non-zero gain. `fit` raises `ValueError` naming the shortfall
 when there are fewer such patches than codes.
@@ -164,11 +164,11 @@ when there are fewer such patches than codes.
 
 Tensor Legendre polynomials on every patch of a grid or latlon (partial edge patches included, points
 `linspace(-1, 1, n)` per axis) and on every k-d leaf of a mesh or point cloud
-(`KdTree(points, leaf_size=patch * patch)`, bounding box mapped to $[-1,1]$). Per patch the degree $d \in 0..$`max_degree`
+(`KdTree(points, leaf_size=patch * patch)`, bounding box mapped to $`[-1,1]`$). Per patch the degree $`d \in 0..`$`max_degree`
 is written in `side`, lowered where the patch has fewer points than coefficients. Coefficients are the least-squares
-projection on the orthonormalized basis, quantized with step $\varepsilon\sqrt{n}/4$ for a patch of $n$ values: an error of at
-most half a step in each of $m$ orthonormal coefficients gives a per-value error with rms
-$\text{step}\sqrt{m/n}/\sqrt{12} \approx 0.07\,\varepsilon\sqrt{m}$, absorbed by the residual stage, so the step sets only the
+projection on the orthonormalized basis, quantized with step $`\varepsilon\sqrt{n}/4`$ for a patch of $`n`$ values: an error of at
+most half a step in each of $`m`$ orthonormal coefficients gives a per-value error with rms
+$`\text{step}\sqrt{m/n}/\sqrt{12} \approx 0.07\,\varepsilon\sqrt{m}`$, absorbed by the residual stage, so the step sets only the
 rate. The encoder chooses the degrees in three passes with field-level static models (pass 0 per patch, passes 1 and 2
 with leave-one-out and a 20-bit table cost for a code no other patch uses) and writes the smaller of that choice and the
 best uniform degree, priced with the real coder, so it is never larger than its own fixed-degree ablation.
@@ -227,13 +227,13 @@ bound at an untrained rate. `bit_exact_decode = False`: equality across machines
 Notes on the learned codecs:
 
 * `rfsq` records in the header, for every prefix, the payload bits and a measured bound (the prediction without the
-  residual) rounded up on the grid $\varepsilon\,2^{k/8}$; bounds never increase with the level.
+  residual) rounded up on the grid $`\varepsilon\,2^{k/8}`$; bounds never increase with the level.
 * The convolutional codecs pad a field to a multiple of `downsample` (reflection on grids; circular in longitude and
   replicated in latitude on latlon grids). 1D and 3D grids and meshes raise `NotApplicableError`.
 * `ae-predictor` Lorenzo is block-local (zero ghost cells), so blocks are independent.
-* In `set-field` the network input and output are deviations from the quantized patch mean divided by $s$, their root mean
+* In `set-field` the network input and output are deviations from the quantized patch mean divided by $`s`$, their root mean
   square over the training fields ([training.md](training.md), "The scale of each codec family"; the state stores
-  $(\text{lo}, \text{hi}) = (-s, s)$, and a state written by an earlier release stores the value range and decodes unchanged);
+  $`(\text{lo}, \text{hi}) = (-s, s)`$, and a state written by an earlier release stores the value range and decodes unchanged);
   a layer norm sits before the FSQ head (without it the symbols collapsed to one value in training).
 * Peak CUDA memory of the default configurations in training, measured with release 0.01.000 on an RTX 4070 Laptop:
   0.08 to 0.72 GiB for `vqvae`, `fsq`, `rfsq`, `ae-predictor` and `set-field`
@@ -247,7 +247,7 @@ Notes on the learned codecs:
 |---|---|---|---|
 | `certified` | Any base codec plus a recovery that holds every region integral: the offset of the base's quantizer per region, or the box-constrained projection onto the quantized region integrals ([theory](certified_recovery_theory.md)) | `base` `lorenzo`, `base_params`, `beta` `"auto"` (0.02 to 0.16, six values), `anchor` `"auto"`, `offsets` `"auto"` (1, 2, 4, 8, 16, 32; more than 1 only on a base with `value_grid`), `regions` `blocks`, `block` 16, `functionals` 1, `target_prediction` (`base` for a bit-exact base, else `neighbors`), `delta` (`min(1e-6 range, 1e-3 eps)`), `mechanism` `"auto"`, `offset_count` none, `offset_choice` `"rate"` | offset mechanism: `base.<stream>`..., `offsets` (unless the count is 1). Projection: `anchor` (with `anchor="means"`), `offsets` (with `offsets` above 1), `base.<stream>`..., `targets`, `refine`, `refine.positions`, `refine.residual` |
 | `tesela` | `certified` with `tessellation` as the base; the network state lives in the base (`fit`, `init_untrained`, `load_state`, `save_state`, `with_base`) | as `certified`, `base` `tessellation`, `target_prediction` `neighbors` | as `certified`, base streams `base.tree`, ... |
-| `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $r_k/W_k$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
+| `lsq-projection` | The equality-constrained least-squares correction of the base reconstruction (a uniform shift of $`r_k/W_k`$ per region for K = 1); keeps the integrals, does not keep the pointwise bound | `base`, `base_params`, `regions`, `block`, `delta`, `functionals`, `target_prediction` | `base.<stream>`..., `targets` |
 | `tightened-bound` | The base codec at `min(eps, (tau - delta W_max) / W_max)`; the pointwise bound alone implies every region integral within `tau`; no side streams | `base`, `base_params`, `regions`, `block`, `delta` | `base.<stream>`... |
 | `running-budget` | Every value gets the bound that the remaining budget of its region allows; the level of the bound is coded ([below](#running-budget)) | `level_base` 2.0, `early_share` 1.0, `tighten` `"auto"`, `regions`, `block`, `delta` | `levels`, `residual` |
 | `restore` | The base codec at a finer bound, then source values stored exactly in every region out of tolerance ([below](#restore)) | `base` `lorenzo`, `base_params`, `tighten` `"auto"`, `regions`, `block`, `delta` | `base.<stream>`..., `restored` |
@@ -355,7 +355,7 @@ What differs from the paper:
 `early_share` 1.0 is the paper's rule. On 77 validation fields at three bounds 2.0 never wrote more bits and wrote fewer in 205
 of the 231 pairs ([section 8.1](certified_recovery_theory.md#81-payload-over-plain-lorenzo-release-001004) of the theory page). A
 finer `level_base` changed little: on 24 of those fields 2 wrote the fewest bits, or as many as the best, in 61 of 72 pairs
-against $2^{0.5}$ and $2^{0.25}$, and its median was within 1.2 percent of the best setting in every case and bound
+against $`2^{0.5}`$ and $`2^{0.25}`$, and its median was within 1.2 percent of the best setting in every case and bound
 ([the payloads](data/running_budget_settings_0_01_004.csv)). Compare both on your data.
 
 ### `restore`

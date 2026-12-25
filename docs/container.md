@@ -98,8 +98,8 @@ and nonzero padding bits.
 * **`zstd`**: a zstandard frame (the `lossless` stream of the `zstd` codec).
 * **`external`**: the bytes of another compressor (SZ3, ZFP, SPERR).
 
-The `escapes` stream (`EscapeCoder`) is a varint count $n$, a varint length of the index block, an `ans-static` index block
-(the first index and the gaps), then $n$ source values as raw little-endian numbers of the source dtype. No escapes: zero
+The `escapes` stream (`EscapeCoder`) is a varint count $`n`$, a varint length of the index block, an `ans-static` index block
+(the first index and the gaps), then $`n`$ source values as raw little-endian numbers of the source dtype. No escapes: zero
 bytes. Its coder is `raw` because the schema's coder enumeration has no mixed value.
 
 ## The classed residual (`ans-classes`)

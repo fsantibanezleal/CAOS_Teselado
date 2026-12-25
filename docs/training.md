@@ -50,7 +50,7 @@ random patches of their tessellation. The loss is the mean squared error in the 
 (the commitment loss of the `vqvae`); the `tessellation` loss is the sum over every prefix of its residual quantizers.
 AdamW with weight decay 1e-4, gradient norm clipped at 1. A loss that is not finite raises `RuntimeError` naming the step.
 Validation computes the relative L2 over whole validation fields,
-$\|\hat x - x\| / \|x - \bar x\|$ (`relative_l2`; the denominator is 1 for a constant field). The state of the **best**
+$`\|\hat x - x\| / \|x - \bar x\|`$ (`relative_l2`; the denominator is 1 for a constant field). The state of the **best**
 validation relative L2 is installed at the end, not the last one.
 
 **Validation without `val_samples`.** With five or more fields the last tenth (at least one) is held out
@@ -79,17 +79,19 @@ the family:
 
 | Codecs | Stored `(lo, hi)` | Network input and target |
 |---|---|---|
-| `vqvae`, `fsq`, `rfsq`, `ae-predictor` | The value range of the training fields | Values mapped to [-1, 1]: $x_s = 2 (x - \text{lo}) / (\text{hi} - \text{lo}) - 1$ |
-| `set-field` | $(-s, s)$ with $s$ the deviation scale below | Deviations from the patch mean divided by $s$ (that is, times $2 / (\text{hi} - \text{lo})$) |
+| `vqvae`, `fsq`, `rfsq`, `ae-predictor` | The value range of the training fields | Values mapped to [-1, 1]: $`x_s = 2 (x - \text{lo}) / (\text{hi} - \text{lo}) - 1`$ |
+| `set-field` | $`(-s, s)`$ with $`s`$ the deviation scale below | Deviations from the patch mean divided by $`s`$ (that is, times $`2 / (\text{hi} - \text{lo})`$) |
 | `tessellation`, `tesela` | The value range of the training fields | Each patch's deviations divided by the patch's own quantized gain (see [tessellation_theory.md](tessellation_theory.md)); the pair does not scale them |
 
 The deviation scale of `set-field` is the root mean square of the patch deviations over every value of every training
 field, each field cut by its own tessellation (`patch` on grids, `leaf` on meshes and point clouds), padding excluded:
 
-$$ s = \sqrt{\frac{1}{N} \sum_{k} \sum_{p} \sum_{i \in p} \left( x_k[i] - \operatorname{mean}_p(x_k) \right)^2 } $$
+```math
+s = \sqrt{\frac{1}{N} \sum_{k} \sum_{p} \sum_{i \in p} \left( x_k[i] - \operatorname{mean}_p(x_k) \right)^2 }
+```
 
-with $N$ the number of values counted, and $s = 1$ when every patch is constant. It is accumulated in float64, one field
-at a time, so the training set is never stacked. Scaling the fields by $c$ scales $s$ by $|c|$; adding a constant leaves it
+with $`N`$ the number of values counted, and $`s = 1`$ when every patch is constant. It is accumulated in float64, one field
+at a time, so the training set is never stacked. Scaling the fields by $`c`$ scales $`s`$ by $`|c|`$; adding a constant leaves it
 unchanged. The value range is the wrong scale here: on fields whose deviations are small against their range the scaled
 input is tiny beside the Fourier features of the coordinates, and the network stays at the patch means (measured on
 synthetic fields of range about 900 times the deviation RMS, in `tests/learned/test_set_field_scale.py`, and on 7 of 21
@@ -101,7 +103,7 @@ PDEBench shallow water at patch 8 0.348 (0.803 before, at 3,000 steps); AirfRANS
 training meshes (1.081 before, with 128 training meshes and 5,000 steps).
 
 A state written by an earlier release stores the value range and keeps decoding the same bytes: `set-field` reads
-`(lo, hi)` only as the scale $2 / (\text{hi} - \text{lo})$.
+`(lo, hi)` only as the scale $`2 / (\text{hi} - \text{lo})`$.
 
 ## The training record
 
