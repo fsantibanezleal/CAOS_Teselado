@@ -10,83 +10,83 @@
 
   <rect x="36" y="90" width="150" height="56" rx="6" fill="#161b22" stroke="#30363d"/>
   <text x="111" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">domain</text>
-  <text x="111" y="130" text-anchor="middle" font-size="11" fill="#c9d1d9">grid, latlon, mesh2d, cloud</text>
+  <text x="111" y="130" text-anchor="middle" font-size="12" fill="#c9d1d9">grid, latlon, mesh2d, cloud</text>
 
   <rect x="198" y="90" width="150" height="56" rx="6" fill="#161b22" stroke="#30363d"/>
   <text x="273" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">tree</text>
-  <text x="273" y="130" text-anchor="middle" font-size="11" fill="#c9d1d9">Morton, RegionTree, KdTree</text>
+  <text x="273" y="130" text-anchor="middle" font-size="12" fill="#c9d1d9">Morton, region, k-d trees</text>
 
   <rect x="360" y="90" width="150" height="56" rx="6" fill="#161b22" stroke="#30363d"/>
   <text x="435" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">quantize</text>
-  <text x="435" y="130" text-anchor="middle" font-size="11" fill="#c9d1d9">dual quantization, Lloyd</text>
+  <text x="435" y="130" text-anchor="middle" font-size="12" fill="#c9d1d9">dual quantization, Lloyd</text>
 
   <rect x="522" y="90" width="150" height="56" rx="6" fill="#161b22" stroke="#30363d"/>
   <text x="597" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">entropy</text>
-  <text x="597" y="130" text-anchor="middle" font-size="11" fill="#c9d1d9">static-model ANS</text>
+  <text x="597" y="130" text-anchor="middle" font-size="12" fill="#c9d1d9">static-model ANS</text>
 
   <rect x="684" y="90" width="140" height="56" rx="6" fill="#161b22" stroke="#30363d"/>
   <text x="754" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">metrics</text>
-  <text x="754" y="130" text-anchor="middle" font-size="11" fill="#c9d1d9">error, spectrum, integrals</text>
+  <text x="754" y="130" text-anchor="middle" font-size="12" fill="#c9d1d9">error, spectrum, integrals</text>
 
   <rect x="36" y="162" width="300" height="56" rx="6" fill="#161b22" stroke="#3fb950" stroke-width="1.5"/>
   <text x="186" y="184" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">description (container TSD1)</text>
-  <text x="186" y="202" text-anchor="middle" font-size="11" fill="#c9d1d9">header JSON + streams + CRC-32, schema 1.2.0</text>
+  <text x="186" y="202" text-anchor="middle" font-size="12" fill="#c9d1d9">header JSON + streams + CRC-32, schema 1.2.0</text>
 
   <rect x="348" y="162" width="476" height="56" rx="6" fill="#161b22" stroke="#3fb950" stroke-width="1.5"/>
   <text x="586" y="184" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">codecs: protocol, registry, escapes, residual step</text>
-  <text x="586" y="202" text-anchor="middle" font-size="11" fill="#c9d1d9">lorenzo, patch-pca, shape-gain-vq, legendre</text>
+  <text x="586" y="202" text-anchor="middle" font-size="12" fill="#c9d1d9">lorenzo, offset-grid, patch-pca, shape-gain-vq, legendre</text>
 
   <rect x="36" y="234" width="388" height="64" rx="6" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
   <text x="230" y="256" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">certify: certified conservative recovery</text>
-  <text x="230" y="274" text-anchor="middle" font-size="11" fill="#c9d1d9">certified, project (numpy), feasible, recovery_inputs</text>
-  <text x="230" y="290" text-anchor="middle" font-size="11" fill="#c9d1d9">lsq-projection and tightened-bound baselines</text>
+  <text x="230" y="274" text-anchor="middle" font-size="12" fill="#c9d1d9">region offsets, or projection for a base without a grid</text>
+  <text x="230" y="290" text-anchor="middle" font-size="12" fill="#c9d1d9">baselines: lsq, tightened bound, running budget, restore</text>
 
   <rect x="436" y="234" width="388" height="64" rx="6" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
   <text x="630" y="256" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">tessellate (torch-free)</text>
-  <text x="630" y="274" text-anchor="middle" font-size="11" fill="#c9d1d9">candidate trees, cost model, optimal pruning,</text>
-  <text x="630" y="290" text-anchor="middle" font-size="11" fill="#c9d1d9">tree flag stream, bound grid</text>
+  <text x="630" y="274" text-anchor="middle" font-size="12" fill="#c9d1d9">candidate trees, cost model, optimal pruning,</text>
+  <text x="630" y="290" text-anchor="middle" font-size="12" fill="#c9d1d9">tree flag stream, bound grid</text>
 
   <!-- codecs extra -->
   <rect x="20" y="336" width="400" height="236" rx="10" fill="#161b22" stroke="#f0883e" stroke-width="2"/>
   <text x="36" y="360" font-size="15" font-weight="700" fill="#ffa657">extra codecs</text>
-  <text x="36" y="378" font-size="11" fill="#c9d1d9">pysz, zfpy, hdf5plugin, h5py, zstandard</text>
+  <text x="36" y="378" font-size="12" fill="#c9d1d9">pysz, zfpy, hdf5plugin, h5py, zstandard</text>
   <rect x="36" y="392" width="170" height="50" rx="6" fill="#0d1117" stroke="#f0883e"/>
   <text x="121" y="414" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">zstd</text>
-  <text x="121" y="431" text-anchor="middle" font-size="11" fill="#c9d1d9">lossless reference</text>
+  <text x="121" y="431" text-anchor="middle" font-size="12" fill="#c9d1d9">lossless reference</text>
   <rect x="220" y="392" width="184" height="50" rx="6" fill="#0d1117" stroke="#f0883e"/>
   <text x="312" y="414" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">sz3</text>
-  <text x="312" y="431" text-anchor="middle" font-size="11" fill="#c9d1d9">prediction + interpolation</text>
+  <text x="312" y="431" text-anchor="middle" font-size="12" fill="#c9d1d9">prediction + interpolation</text>
   <rect x="36" y="454" width="170" height="50" rx="6" fill="#0d1117" stroke="#f0883e"/>
   <text x="121" y="476" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">zfp</text>
-  <text x="121" y="493" text-anchor="middle" font-size="11" fill="#c9d1d9">block transform</text>
+  <text x="121" y="493" text-anchor="middle" font-size="12" fill="#c9d1d9">block transform</text>
   <rect x="220" y="454" width="184" height="50" rx="6" fill="#0d1117" stroke="#f0883e"/>
   <text x="312" y="476" text-anchor="middle" font-size="13" font-weight="700" fill="#e6edf3">sperr</text>
-  <text x="312" y="493" text-anchor="middle" font-size="11" fill="#c9d1d9">wavelet + outlier coder</text>
-  <text x="36" y="530" font-size="11" fill="#c9d1d9">pip install "teselado[codecs]"</text>
-  <text x="36" y="548" font-size="11" fill="#c9d1d9">imported when a codec is constructed</text>
+  <text x="312" y="493" text-anchor="middle" font-size="12" fill="#c9d1d9">wavelet + outlier coder</text>
+  <text x="36" y="530" font-size="12" fill="#c9d1d9">pip install "teselado[codecs]"</text>
+  <text x="36" y="548" font-size="12" fill="#c9d1d9">imported when a codec is constructed</text>
 
   <!-- learned extra -->
   <rect x="440" y="336" width="400" height="236" rx="10" fill="#161b22" stroke="#bc8cff" stroke-width="2"/>
   <text x="456" y="360" font-size="15" font-weight="700" fill="#d2a8ff">extra learned</text>
-  <text x="456" y="378" font-size="11" fill="#c9d1d9">torch, vector-quantize-pytorch, einops</text>
+  <text x="456" y="378" font-size="12" fill="#c9d1d9">torch, vector-quantize-pytorch, einops</text>
   <rect x="456" y="392" width="368" height="40" rx="6" fill="#0d1117" stroke="#bc8cff"/>
   <text x="640" y="410" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">vqvae, fsq, rfsq, ae-predictor, set-field</text>
-  <text x="640" y="425" text-anchor="middle" font-size="10" fill="#c9d1d9">tokenizers, each with an error-bounded residual</text>
+  <text x="640" y="425" text-anchor="middle" font-size="12" fill="#c9d1d9">tokenizers, each with an error-bounded residual</text>
   <rect x="456" y="440" width="368" height="40" rx="6" fill="#0d1117" stroke="#bc8cff"/>
   <text x="640" y="458" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">tessellation, tesela</text>
-  <text x="640" y="473" text-anchor="middle" font-size="10" fill="#c9d1d9">adaptive tiling, certified prefixes, certified wrapper</text>
+  <text x="640" y="473" text-anchor="middle" font-size="12" fill="#c9d1d9">adaptive tiling, certified prefixes, certified wrapper</text>
   <rect x="456" y="488" width="176" height="40" rx="6" fill="#0d1117" stroke="#bc8cff"/>
   <text x="544" y="506" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">fit, checkpoints</text>
-  <text x="544" y="521" text-anchor="middle" font-size="10" fill="#c9d1d9">train, save, load</text>
+  <text x="544" y="521" text-anchor="middle" font-size="12" fill="#c9d1d9">train, save, load</text>
   <rect x="648" y="488" width="176" height="40" rx="6" fill="#0d1117" stroke="#bc8cff"/>
   <text x="736" y="506" text-anchor="middle" font-size="12" font-weight="700" fill="#e6edf3">project_torch</text>
-  <text x="736" y="521" text-anchor="middle" font-size="10" fill="#c9d1d9">decoder platform: CPU, CUDA</text>
-  <text x="456" y="550" font-size="11" fill="#c9d1d9">pip install "teselado[learned]"; the core never imports torch</text>
+  <text x="736" y="521" text-anchor="middle" font-size="12" fill="#c9d1d9">decoder platform: CPU, CUDA</text>
+  <text x="456" y="550" font-size="12" fill="#c9d1d9">pip install "teselado[learned]"; the core never imports torch</text>
 
   <!-- arrows from extras to the registry -->
-  <path d="M220 336 L220 318" stroke="#f0883e" stroke-width="2" fill="none"/>
-  <path d="M640 336 L640 318" stroke="#bc8cff" stroke-width="2" fill="none"/>
-  <text x="226" y="329" font-size="10" fill="#ffa657">register</text>
-  <text x="646" y="329" font-size="10" fill="#d2a8ff">register</text>
-  <text x="430" y="590" text-anchor="middle" font-size="11" fill="#8b949e">Green: container and registry. Amber: methods in the core. Arrows: an extra registers its codecs when imported.</text>
+  <path d="M220 336 L220 317 M215 323 L220 316 L225 323" stroke="#f0883e" stroke-width="2" fill="none"/>
+  <path d="M640 336 L640 317 M635 323 L640 316 L645 323" stroke="#bc8cff" stroke-width="2" fill="none"/>
+  <text x="230" y="330" font-size="12" fill="#ffa657">register</text>
+  <text x="650" y="330" font-size="12" fill="#d2a8ff">register</text>
+  <text x="430" y="590" text-anchor="middle" font-size="12" fill="#8b949e">Green: container and registry. Amber: methods in the core. Arrows: an extra registers its codecs when imported.</text>
 </svg>
