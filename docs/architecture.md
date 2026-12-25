@@ -129,6 +129,37 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
   description in single precision on `"cuda"` raises `ValueError`, as does a missing device. Deterministic mode is not
   asked of CUDA, and no global torch setting is left changed.
 
+### What a decode moves between platforms, measured
+
+226 descriptions of 52 trained models of the product, written on a processor with AVX2, were decoded by a second process
+restricted to SSE4 instructions and, in double precision, on a graphics card (GeForce RTX 4070 Laptop, CUDA 13.2, torch
+2.16.0). They cover seven two-dimensional cases, two held-out validation fields of each (one on the mesh of 179,000
+nodes), at 1e-2 and 1e-4 of the value range; `set-field` stands for three models per case, of different patch or token
+sizes. A description is beyond the bound when any value departs from the source field by more than `eps`; the move is the
+largest difference from the encoder's own decode.
+
+| Codec | Descriptions | Beyond the bound: single, SSE4 | double, SSE4 | double, card | Largest move over the range: single, SSE4 | double, SSE4 | double, card |
+|---|---|---|---|---|---|---|---|
+| `ae-predictor` | 24 | 0 | 0 | 0 | 4.4e-07 | 0 | 0 |
+| `vqvae` | 24 | 10 | 0 | 0 | 6.8e-07 | 7.4e-16 | 3.0e-10 |
+| `fsq` | 24 | 9 | 0 | 0 | 7.7e-07 | 5.9e-16 | 7.6e-11 |
+| `rfsq` | 24 | 10 | 0 | 0 | 7.9e-07 | 4.4e-16 | 1.5e-10 |
+| `set-field` | 78 | 33 | 0 | 0 | 1.2e-05 | 8.1e-16 | 6.2e-16 |
+| `tessellation` | 26 | 0 | 0 | 0 | 3.4e-06 | 4.2e-16 | 3.1e-16 |
+| `tesela` | 26 | 0 | 0 | 0 | 3.6e-06 | 4.2e-16 | 3.1e-16 |
+
+In single precision 164 of the 226 descriptions change and 62 end beyond their bound, by up to 2.6 %; the largest move
+is above the decoder tolerance `delta` (at most 1e-6 of the range). In double precision every description stays inside its
+bound on both platforms. The predictions differ by about 1e-15 of the range, which is what the case stored in float64 (the
+lid-driven cavity) shows directly. A value stored in float32 changes only when its prediction lies at the boundary between
+two float32 numbers: of the 5,404,982 values of the other six cases, 1 changes on the SSE4 processor and 18 on the card,
+by 3.0e-10 of the range at most. The region integrals of the 26 `tesela` descriptions stay within 0.986 of `tau` on
+every platform. The payload hardly depends on the precision: the ratio of double to single is 1.000 in the median and
+between 0.997 and 1.011.
+
+Every row is in [data/decoder_precision_0_01_005.csv](data/decoder_precision_0_01_005.csv). The measurement says what these
+platforms do; it does not prove equality on every platform, which is why learned codecs keep `bit_exact_decode = False`.
+
 ## Determinism rules
 
 * The canonical header (sorted keys, compact separators, UTF-8) and the stream order make a description a pure function of
