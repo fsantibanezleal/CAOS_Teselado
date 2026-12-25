@@ -310,7 +310,7 @@ tests/                 core, codecs, certify, tessellate, learned
 | `save_checkpoint`, `load_checkpoint`, `Checkpoint`, `n_parameters` | `teselado.learned.checkpoint` | Checkpoints verified by size and hash |
 | `LearnedCodec`, `DomainCache`, `parse_state`, `relative_l2` | `teselado.learned.base` | The base of the learned codecs, the structure cache, the state parser, the relative L2 |
 | `project_torch`, `check_device` | `teselado.learned.project` | The certified projection on torch (CPU, CUDA) |
-| `deterministic_cpu`, `pad_field`, `span_of`, `scale_in`, `scale_out`, `groups`, `ResBlock`, `Quantizer`, `GridAutoencoder`, `fourier_features`, `SetEncoder`, `FilmSiren` | `teselado.learned.nets` | Shared network parts and the deterministic CPU context |
+| `deterministic_cpu`, `decode_context`, `float64_copy`, `module_input`, `pad_field`, `span_of`, `scale_in`, `scale_out`, `groups`, `ResBlock`, `Quantizer`, `GridAutoencoder`, `fourier_features`, `SetEncoder`, `FilmSiren` | `teselado.learned.nets` | Shared network parts and the deterministic CPU context |
 
 ### 16. Documentation
 

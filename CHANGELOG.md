@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- The parameter `decoder_precision` (`"double"`, default, or `"single"`) of every learned codec (`vqvae`, `fsq`, `rfsq`, `set-field`, `tessellation`, `ae-predictor`): the precision of the network from the symbols to the prediction. A header records `"double"`; one without the key is read as single. `teselado.residual_coding.read_params` and `LEARNED_IDS`.
+- `LearnedCodec.decode` and `decode_prefix` take `device` (`"cpu"` or `"cuda"`, double precision only), and the wrappers' `decode` (and `decode_prefix` of `certified` and `tesela`) take `base_device`, passed to a learned base.
+
+### Changed
+- Learned descriptions are written in double precision by default: their header records it and their bytes differ from those of 0.01.004. `decoder_precision="single"` gives the earlier bytes. The state files, their hashes and the training fingerprints do not change.
+
+### Fixed
+- A learned codec, alone or under a wrapper, could exceed its bound on a processor with other instruction sets, because the decoder network rounds differently in float32 (issue 53). Descriptions of earlier releases decode as before.
+
 ## [0.01.004] - 2026-12-24
 
 Published to PyPI as `teselado` 0.1.4.

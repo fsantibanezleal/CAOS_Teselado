@@ -182,8 +182,9 @@ $\left|\sum w_i(\tilde v_i - u_i)\right| \le \left|\sum w_i (v_i - u_i)\right| +
 with the float arithmetic of the sums inside $\sigma_{\rm int}$. $\qquad\square$
 
 For the Lorenzo codec $p$ is zero and the codes are integers, so $\tilde p = p$ exactly on every platform. For a learned base
-$p$ is a network output: the statement holds where the platform's $p$ is within $\delta$ of the encoder's, and the documented
-position is that a learned base decodes on the CPU ([architecture.md](architecture.md), decoder platforms). There is no
+$p$ is a network output: the statement holds where the platform's $p$ is within $\delta$ of the encoder's. A description in
+double precision (the default) meets that on another processor or a graphics card; one in single precision is only known to
+on the machine that wrote it ([architecture.md](architecture.md), decoder platforms). There is no
 iterate or multiplier to agree on. `decode(..., backend="torch")` evaluates (3) with torch and gives the same values.
 
 ## 5. Which bases have a residual grid
@@ -390,8 +391,8 @@ platform has a root. A multiplier solving it to the solver tolerance gives $\sum
 hence $\left|\sum w_i(\tilde v_i - u_i)\right| \le |\hat I_k - I_k| + \text{tolerance} \le \tau' + (\delta + \sigma_{\rm int}) W_{\max} = \tau$ by (5). The guards $\sigma_{\rm int}$ are
 in the definition of $\tau'$ to absorb the float arithmetic of the sums. $\square$
 
-Where a decoder differs from the encoder by more than $\delta$ in $v^0$ (a learned base on another device), statement (a) needs
-$\delta$ replaced by the measured difference; a learned base decodes on the CPU, and the guarantee across platforms is the
+Where a decoder differs from the encoder by more than $\delta$ in $v^0$ (a learned base in single precision on another
+machine), statement (a) needs $\delta$ replaced by the measured difference, and the guarantee across platforms is the
 guarantee of the projection given $v^0$ (see [architecture.md](architecture.md), decoder platforms).
 
 **Tolerance for the moments** (three functionals): statement (b) holds per functional with $\tau' L_k$ in place of $\tau'$ for the two
