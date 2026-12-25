@@ -347,8 +347,11 @@ What differs from the paper:
 * The interpolation predictor of the authors' compressor and their entropy coder are not used. The levels are coded as
   one sequence without context, as the authors do.
 
-`early_share` 1.0 is the paper's rule, and 2.0 was cheaper on every validation field we measured; compare it, and a
-smaller `level_base`, on yours.
+`early_share` 1.0 is the paper's rule. On 77 validation fields at three bounds 2.0 never wrote more bits and wrote fewer in 205
+of the 231 pairs ([section 8.1](certified_recovery_theory.md#81-payload-over-plain-lorenzo-release-001004) of the theory page). A
+finer `level_base` changed little: on 24 of those fields 2 wrote the fewest bits, or as many as the best, in 61 of 72 pairs
+against $2^{0.5}$ and $2^{0.25}$, and its median was within 1.2 percent of the best setting in every case and bound
+([the payloads](data/running_budget_settings_0_01_004.csv)). Compare both on your data.
 
 ### `restore`
 

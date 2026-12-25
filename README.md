@@ -173,6 +173,7 @@ page with the command that reproduces the figure.
 |---|---|---|
 | Rate of `certified` over plain Lorenzo, 256 x 256 synthetic power-law field (slope -3), 16 x 16 blocks, eps 1e-3 of the range, tau 0.01 eps W, the offsets (release 0.01.004) | 0.9969 (195608 against 196216 payload bits); the price of conservation is measured against `offset-grid`, see the theory page | [test_certified.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/certify/test_certified.py), `test_rate_overhead_is_small` |
 | The same field with the projection, `beta="auto"` | 1.0189 (199928 against 196216) | same file, `test_rate_overhead_is_recorded_and_bounded` |
+| `certified` over plain Lorenzo on 77 validation fields of nine public datasets (grids, a latitude-longitude grid, meshes and 3-D blocks), eps 1e-2, 1e-3, 1e-4 of the range (release 0.01.004) | median per case and bound between 0.70 and 1.16, below 1 in 21 of the 27; fewer bits than `restore`, `running-budget` and `tightened-bound` in 224 of 231 pairs of field and bound | [the table](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/certified_recovery_theory.md#81-payload-over-plain-lorenzo-release-001004) and [its data](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/data/payload_0_01_004.csv) |
 | The same ratio with the projection, median over 12 held-out fields of a turbulent radiative layer case (The Well, 128 x 384), eps 1e-2, 1e-3, 1e-4 of the range (release 0.01.002) | 1.073, 1.044, 1.027 | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
 | Largest error over eps and largest integral error over tau on those fields (release 0.01.002) | 0.9984 and 0.9889 | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
 | Certified over measured prefix bound of the tessellation, 37 x 34 synthetic fields, tiny network, every patch at three quantizers | median 1.037, maximum 1.090 | [test_tessellation.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/learned/test_tessellation.py), `test_prefix_bounds_hold_and_are_tight` |
@@ -270,7 +271,7 @@ teselado/
   codecs/              base (protocol, registry, escapes), lorenzo, external, pod, shapegain, legendre, residual
   learned/             tokenizers, set-field, tessellation and tesela, training, checkpoints, torch projection
   schemas/             description.schema.json (contract description 1.2.0)
-docs/                  architecture, theory, codecs, container, training, user guide, history, references; svg/
+docs/                  architecture, theory, codecs, container, training, user guide, history, references; svg/; data/ (the payloads behind the tables)
 tests/                 core, codecs, certify, tessellate, learned
 .github/workflows/     ci.yml, publish.yml
 ```
