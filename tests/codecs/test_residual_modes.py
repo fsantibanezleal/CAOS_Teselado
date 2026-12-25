@@ -127,6 +127,8 @@ def test_plain_writes_the_bytes_of_release_0_1_3(name):
     cid = P.PLAIN[name][0]
     _need(cid)
     extra = {"residual_coding": "plain"} if cid != "ae-predictor" else {}
+    if cid in LEARNED:  # 0.1.3 wrote in float32; the default is now float64
+        extra["decoder_precision"] = "single"
     _, _, _, desc = P.encode(name, P.PLAIN, **extra)
     want = Description.from_bytes((P.PINNED / f"{name}.tsd").read_bytes())
     assert [(n, d) for n, d in desc.streams] == [(n, d) for n, d in want.streams]
@@ -137,8 +139,10 @@ def test_plain_writes_the_bytes_of_release_0_1_3(name):
 
 @pytest.mark.parametrize("name", list(P.PLAIN))
 def test_an_adaptive_codec_reads_the_descriptions_of_release_0_1_3(name):
-    """Exactly what the plain codec reads on this machine, and the pinned array on the platform that wrote it: a network
-    decodes elsewhere to the same field but for its rounding (docs/architecture.md, decoder platforms)."""
+    """Exactly what the plain codec reads on this machine, and the pinned array on the platform that wrote it. A learned
+    description of 0.1.3 was written in single precision: elsewhere its network rounds differently in float32 (up to
+    1.2e-5 of the range on trained models, issue 53), so it is compared within 3e-5 of the range there
+    (docs/architecture.md, decoder platforms)."""
     cid, kind, params = P.PLAIN[name]
     _need(cid)
     domain = P.domain_of(kind)
@@ -151,8 +155,7 @@ def test_an_adaptive_codec_reads_the_descriptions_of_release_0_1_3(name):
     want = np.load(P.PINNED / f"{name}.npy")
     learned = cid in LEARNED and _platform_key() != PINNED_PLATFORM
     span = desc.header["value"]["max"] - desc.header["value"]["min"]
-    delta = min(1e-6 * span, 1e-3 * desc.header["bound"]["eps"])  # the decoder tolerance of this description
-    assert np.abs(adaptive.astype(np.float64) - want).max() <= (delta if learned else 1e-6)
+    assert np.abs(adaptive.astype(np.float64) - want).max() <= (3e-5 * span if learned else 1e-6)
 
 
 # the states ---------------------------------------------------------------------------------------------------------

@@ -60,12 +60,30 @@ def pop_mode(params: dict, default: str = "plain") -> dict:
     return {} if mode == default == "plain" else {"residual_coding": mode}
 
 
+# the codecs with a network (teselado.learned), named here so that reading a header needs no torch
+LEARNED_IDS = frozenset({"ae-predictor", "fsq", "rfsq", "set-field", "tessellation", "vqvae"})
+# the parameters a header leaves out at the value the releases before had, which wrote no key for it
+_UNWRITTEN = {"residual_coding": "plain", "decoder_precision": "single"}
+
+
 def header_params(params: dict) -> dict:
-    """The parameters as a header records them: ``residual_coding`` only when it is not plain, and the same in the
-    ``base_params`` of a wrapper."""
-    out = {k: v for k, v in params.items() if k != "residual_coding" or v != "plain"}
+    """The parameters as a header records them: ``residual_coding`` only when it is not plain, ``decoder_precision``
+    only when it is not single, and the same in the ``base_params`` of a wrapper."""
+    out = {k: v for k, v in params.items() if k not in _UNWRITTEN or v != _UNWRITTEN[k]}
     if isinstance(out.get("base_params"), dict):
         out["base_params"] = header_params(out["base_params"])
+    return out
+
+
+def read_params(codec_id: str, params: dict) -> dict:
+    """The parameters of a header of ``codec_id`` as a codec takes them, the counterpart of :func:`header_params`: a
+    learned codec's header without ``decoder_precision`` was written in single precision, and the same holds for the
+    ``base_params`` of a wrapper, whose codec is ``base``. Every reader of a header's parameters goes through here."""
+    out = dict(params)
+    if codec_id in LEARNED_IDS:
+        out.setdefault("decoder_precision", "single")
+    if isinstance(out.get("base"), str) and isinstance(out.get("base_params"), dict):
+        out["base_params"] = read_params(out["base"], out["base_params"])
     return out
 
 
@@ -488,5 +506,6 @@ def class_map(data: bytes, layout) -> dict | None:
 
 __all__ = [
     "CLASSES", "MAX_CLASSES", "MODES", "check_mode", "class_map", "decode_codes", "encode_codes", "header_params",
+    "LEARNED_IDS", "read_params",
     "pop_mode", "scan_layout", "value_bits",
 ]

@@ -160,7 +160,7 @@ def test_tree_guard_false_keeps_the_bytes_of_the_release_before_the_guard():
     key = tuple(forced.split("|")) if forced else (sys.platform, platform.machine(), torch.__version__)
     if key != PIN_PLATFORM:
         pytest.skip(f"the byte pin was recorded on {PIN_PLATFORM}: it is platform-specific (rounding of torch)")
-    desc = _codec(tree_guard=False).encode(bump_field(), Domain.grid((N, N)), 1e-2)
+    desc = _codec(tree_guard=False, decoder_precision="single").encode(bump_field(), Domain.grid((N, N)), 1e-2)
     desc.header["codec"]["engine_version"] = PIN_ENGINE_VERSION
     del desc.header["crc32"]  # the pinned bytes predate the seal of the header
     assert desc.payload_bits == 5288

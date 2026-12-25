@@ -1,13 +1,16 @@
 """Descriptions written by release 0.1.3 (the branch base of the offset mechanism) and the arrays they decode to.
 
-``python tests/codecs/pinned_cases.py`` rewrites them; run it only on the code whose output they pin."""
+``python tests/codecs/pinned_cases.py`` rewrites them; run it only on the code whose output they pin.
+``python tests/codecs/pinned_cases.py double`` writes the ``double-*`` files alone."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
 
 from teselado.codecs import get
+from teselado.description import Description
 from teselado.domain import Domain
 
 PINNED = Path(__file__).resolve().parent / "pinned"
@@ -82,7 +85,8 @@ CERTIFIED = {
 def make(cid: str, params: dict, domain: Domain, state: Path | None = None):
     """A codec ready for the domain: trainable ones load ``state`` or are created from the training fields."""
     if cid == "tesela":
-        base = make("tessellation", {"residual_coding": "plain"}, domain, state)  # as release 0.1.3 coded it
+        as_0_1_3 = {"residual_coding": "plain", "decoder_precision": "single"}
+        base = make("tessellation", as_0_1_3, domain, state)
         from teselado.learned.tessellation import TeselaCodec
 
         return TeselaCodec.with_base(base, **params)
@@ -121,7 +125,69 @@ def encode(name: str, table: dict, **extra):
     return codec, domain, x, codec.encode(x, domain, bound(x), **kw)
 
 
+# written by the default, decoder_precision "double"; the states are those of the files of 0.1.3 (a state does not
+# depend on the precision), except the autoencoder's, which 0.1.3 did not pin
+# every leaf of an untrained tessellation takes two quantizers, so that a decode runs the network
+LEVELLED = {"adapt_levels": False, "fixed_levels": 2}
+DOUBLE = {
+    **{f"double-{n}": PLAIN[n] for n in ("vqvae-grid", "fsq-grid", "rfsq-grid", "set-field-grid", "set-field-mesh")},
+    **{f"double-tessellation-{k}": ("tessellation", k, LEVELLED) for k in ("grid", "mesh")},
+    "double-ae-predictor-grid": ("ae-predictor", "grid", {"width": 16}),
+    "double-certified-rfsq": ("certified", "grid", {"block": 8, "base": "rfsq"}),
+    "double-tesela-grid": CERTIFIED["tesela-grid"],
+}
+
+
+def _double_codec(name: str, domain: Domain):
+    """The codec of a pinned double case, its state loaded."""
+    cid, _, params = DOUBLE[name]
+    if cid == "ae-predictor":
+        import teselado.learned  # noqa: F401
+
+        codec = get(cid, **params)
+        state = PINNED / f"{name}.state"
+        if state.exists():
+            codec.load_state(state)
+        else:
+            codec.fit([field(domain.shape, seed=s) for s in range(1, 9)], domain, steps=60, batch=8, warmup=10,
+                      eval_every=60, lr=3e-3, seed=0)
+            codec.save_state(state)
+        return codec
+    if cid == "certified":
+        from teselado.certify import CertifiedCodec
+
+        base = make("rfsq", {}, domain, PINNED / "rfsq-grid.state")
+        return CertifiedCodec.with_base(base, block=params["block"])
+    if cid == "tesela":
+        from teselado.learned.tessellation import TeselaCodec
+
+        base = make("tessellation", LEVELLED, domain, PINNED / "tessellation-grid.state")
+        return TeselaCodec.with_base(base, **params)
+    return make(cid, params, domain, PINNED / f"{name.removeprefix('double-')}.state")  # the states of 0.1.3
+
+
+def read_double(name: str):
+    domain = domain_of(DOUBLE[name][1])
+    return _double_codec(name, domain), domain, Description.from_bytes((PINNED / f"{name}.tsd").read_bytes())
+
+
+def write_double() -> None:
+    """The pinned files of the new default; the files of 0.1.3 stay as they are."""
+    for name, (cid, kind, _) in DOUBLE.items():
+        domain = domain_of(kind)
+        x = field_of(domain)
+        codec = _double_codec(name, domain)
+        eps = 0.2 * float(x.max() - x.min()) if cid == "ae-predictor" else bound(x)
+        kw = {"tau": 0.01 * eps * 64} if cid in ("certified", "tesela") else {}
+        desc = codec.encode(x, domain, eps, **kw)
+        (PINNED / f"{name}.tsd").write_bytes(desc.to_bytes())
+        np.save(PINNED / f"{name}.npy", codec.decode(desc, domain))
+
+
 def main() -> None:
+    if sys.argv[1:] == ["double"]:
+        write_double()
+        return
     PINNED.mkdir(exist_ok=True)
     for table in (PLAIN, CERTIFIED):
         for name, (cid, kind, params) in table.items():
