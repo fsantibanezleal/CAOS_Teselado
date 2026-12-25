@@ -5,7 +5,7 @@ import copy
 
 import numpy as np
 import pytest
-from conftest import resealed
+from field_helpers import resealed
 from helpers import integral_errors, mesh_domain, region_weights
 
 from teselado import offsets as O

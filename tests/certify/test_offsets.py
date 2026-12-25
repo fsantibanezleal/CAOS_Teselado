@@ -7,7 +7,7 @@ import hashlib
 
 import numpy as np
 import pytest
-from conftest import resealed
+from field_helpers import resealed
 from helpers import integral_errors, mesh_domain, power_law_field, region_weights
 
 import teselado.certify as certify
