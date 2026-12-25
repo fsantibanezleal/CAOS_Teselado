@@ -18,7 +18,7 @@ that holds the method.
 
 ## 0.01.005 (2026-12-25)
 
-### #PRN Release 0.01.005 ([pull request PRN](https://github.com/fsantibanezleal/CAOS_Teselado/pull/PRN))
+### #55 Release 0.01.005 ([pull request 55](https://github.com/fsantibanezleal/CAOS_Teselado/pull/55))
 
 PyPI 0.1.5, carrying #54 and the table of what a decode moves between processors, in both precisions
 ([architecture.md](architecture.md), decoder platforms). Trained models stay current: nothing that `fit` runs has changed its result.
