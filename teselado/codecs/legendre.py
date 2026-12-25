@@ -13,6 +13,7 @@ from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, empirical_entropy_bits, encode_ints
 from teselado.quantize import dual_quantize
+from teselado.residual_coding import pop_mode, scan_layout
 from teselado.tree import KdTree
 
 
@@ -138,6 +139,7 @@ class LegendreCodec(Codec):
 
     id = "legendre"
     bit_exact_decode = False
+    residual_grid = True
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -148,6 +150,7 @@ class LegendreCodec(Codec):
             out["fixed_degree"] = check_patch_param(params, "fixed_degree", 0, 0, deg)
         else:
             params.pop("fixed_degree", None)
+        out.update(pop_mode(params))
         if params:
             raise ValueError(f"unknown legendre parameters {sorted(params)}")
         return out
@@ -241,7 +244,7 @@ class LegendreCodec(Codec):
         return [
             StreamSpec("side", "side", "ans-static", len(degrees), encode_ints(np.array(degrees, dtype=np.int64))),
             StreamSpec("symbols", "symbols", "ans-static", int(allc.size), encode_ints(allc)),
-            code_residual(u, pred, eps)[0],
+            code_residual(u, pred, eps, scan_layout(domain), self.residual_mode)[0],
         ]
 
     @staticmethod
@@ -264,6 +267,11 @@ class LegendreCodec(Codec):
         return min(options, key=size)
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        pred = self._prediction(streams, domain, eps, params)
+        out = decode_residual(pred, streams, eps, scan_layout(domain)).astype(dtype)
+        return out.reshape(tuple(domain.shape) if domain.shape is not None else (-1,))
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         for name in ("side", "symbols", "residual"):
             if name not in streams:
                 raise ValueError(f"the {name} stream is missing")
@@ -281,5 +289,4 @@ class LegendreCodec(Codec):
             c = allc[pos : pos + q.shape[1]]
             pos += q.shape[1]
             pred[p.idx] = q @ (c * (eps * np.sqrt(p.idx.size) / 4.0))
-        out = decode_residual(pred, streams, eps).astype(dtype)
-        return out.reshape(tuple(domain.shape) if domain.shape is not None else (-1,))
+        return pred

@@ -24,8 +24,10 @@ The package is `teselado/`. The core imports only `numpy` and `constriction` (th
 | `teselado.description` | The container (`Description`, `StreamSpec`, `make_description`), the header schema and its validation | core |
 | `teselado.metrics` | Pointwise, relative L2, PSNR, spectral and region-integral metrics, all in float64 | core |
 | `teselado.codecs` | The codec protocol (`Codec`), the registry (`register`, `get`, `available`), the escape coder, the shared residual step, the built-in codecs | core, or an extra (below) |
-| `teselado.certify` | `CertifiedCodec`: the certified conservative recovery, `project`, `feasible`, `regions_for`, `recovery_inputs` | core |
-| `teselado.conserve_baselines` | `lsq-projection` and `tightened-bound`, the two constraint baselines the certified recovery is measured against | core |
+| `teselado.certify` | `CertifiedCodec`: the certified conservative recovery (offsets or projection), `project`, `feasible`, `regions_for`, `recovery_inputs` | core |
+| `teselado.offsets` | The offsets of the quantizer that hold one integral a region: their count, the region errors, the choice and the `offsets` stream | core |
+| `teselado.residual_coding` | The residual integers coded plain, differenced or in entropy classes named on a pruned tree, and `class_map` | core |
+| `teselado.conserve_baselines` | `lsq-projection`, `tightened-bound`, `running-budget` and `restore`, the constraint baselines the certified recovery is measured against, and `offset-grid`, the offsets with no tolerance | core |
 | `teselado.tessellate` | Candidate trees, the stream cost model, optimal tree pruning, the tree flag stream and the bound grid | core (torch-free) |
 | `teselado.learned` | The learned tokenizers, the tessellation codec, the full `tesela` codec, training, checkpoints and the torch decoder platform | extra `learned` |
 | `teselado.training_abi` | The training fingerprint of each codec ([training.md](training.md)) | core (torch-free) |
@@ -40,9 +42,9 @@ Defined in `pyproject.toml`:
 
 | Extra | Contents | What it enables |
 |---|---|---|
-| (none) | `numpy>=1.26`, `constriction>=0.4` | Domains, trees, quantizer, entropy coder, container, metrics, `lorenzo`, `patch-pca`, `shape-gain-vq`, `legendre`, `certified`, `lsq-projection`, `tightened-bound`, the torch-free tessellation code |
+| (none) | `numpy>=1.26`, `constriction>=0.4` | Domains, trees, quantizer, entropy coder, container, metrics, `lorenzo`, `patch-pca`, `shape-gain-vq`, `legendre`, `certified`, `lsq-projection`, `tightened-bound`, `running-budget`, `restore`, `offset-grid`, the torch-free tessellation code |
 | `codecs` | `pysz>=1.1`, `zfpy>=1.0`, `hdf5plugin>=5`, `h5py>=3.10`, `zstandard>=0.22` | `zstd`, `sz3`, `zfp`, `sperr`. A missing library raises `ImportError` naming `pip install teselado[codecs]` when the codec is constructed, not at import |
-| `learned` | `torch>=2.4`, `vector-quantize-pytorch>=1.34`, `einops>=0.8` | `vqvae`, `fsq`, `rfsq`, `ae-predictor`, `set-field`, `tessellation`, `tesela`, `fit`, checkpoints, `backend="torch"` of the certified decode |
+| `learned` | `torch>=2.4`, `vector-quantize-pytorch>=1.34.1`, `einops>=0.8` | `vqvae`, `fsq`, `rfsq`, `ae-predictor`, `set-field`, `tessellation`, `tesela`, `fit`, checkpoints, `backend="torch"` of the certified decode |
 | `dev` | `pytest`, `ruff`, `jsonschema`, `build`, `scipy` | The test suite and lint |
 
 Python 3.11 or newer: the `zfpy` binding publishes wheels from Python 3.11 only, and Python 3.10 reached its end of life in
@@ -52,8 +54,9 @@ October 2026 (`CHANGELOG.md`, Changed).
 
 `teselado.codecs.base` holds a dictionary from codec id to class. `register` (usable as a decorator) adds a class under its
 `id` and refuses a second class with the same id; `get(codec_id, **params)` returns an instance; `available()` returns the
-sorted ids. Importing `teselado.codecs` registers the core codecs and, because it imports `teselado.certify`, the three
-conserving codecs. Importing `teselado.learned` registers the learned ones. The full list is in [codecs.md](codecs.md).
+sorted ids. Importing `teselado.codecs` registers the core codecs and, because it imports `teselado.certify`, the
+conserving codecs `certified`, `lsq-projection`, `tightened-bound`, `running-budget` and `restore` and the reference
+`offset-grid`. Importing `teselado.learned` registers the learned ones. The full list is in [codecs.md](codecs.md).
 
 A codec class defines `id`, `_validate_params`, `_encode` (the streams of its main payload) and `_decode` (the field from
 those streams). The base class `Codec` owns everything else:
@@ -95,20 +98,24 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
 * The **base reconstruction** `v0` comes from the base codec's decode. A codec with `bit_exact_decode = True` (the Lorenzo
   codec: integer arithmetic only) reproduces it exactly everywhere. A learned codec has `bit_exact_decode = False`: its
   decoder agrees with its encoder on the same machine and library versions, another machine may differ by rounding.
+* Under the **offsets**, the default of a base with a residual grid, a decoder computes `p + (s q + o)` in float64 from the
+  prediction `p`, the codes `q` and the offset `o` of the region and casts once. There is no solver and nothing to tolerate
+  beyond `delta`; the `torch` backend gives the same values. Statement and proof:
+  [certified_recovery_theory.md](certified_recovery_theory.md).
 * The **projection** is computed from `v0`, the weights, the targets and the box. `certify.project` is the numpy reference
   (float64). `teselado.learned.project.project_torch` computes the same projection in float64 with torch on `"cpu"` or
   `"cuda"`, selected with `CertifiedCodec.decode(..., backend="torch", device="cuda")`. Only the projection moves to the
   device; the base decode, the refinement and the targets stay on the CPU. A missing torch or device is an error, never a
   silent fall back to numpy. The pointwise bound holds whatever multiplier a platform computes (see
   [certified_recovery_theory.md](certified_recovery_theory.md)).
-* Parity: torch on CPU matches numpy to 1e-12 of the range on every test field
+* Parity of the projection: torch on CPU matches numpy to 1e-12 of the range on every test field
   (`tests/learned/test_project_torch.py`, `test_torch_cpu_matches_numpy`); CUDA matches within the decoder tolerance `delta`
   (`test_torch_cuda_matches_numpy_within_delta`, which needs a GPU); the bound and the integrals hold on both
   (`test_decode_backend_torch_keeps_bound_and_integrals`).
 * A learned network is less reproducible than the projection: a FiLM sine decoder differed between a GPU and a CPU by up to
   1.47e-7 of its output range (measured by the authors before release 0.01.000, float32, TF32 on or off), which is above
   `delta` at `eps = 1e-4` of the range. Therefore a learned base always decodes on the CPU, and the cross-platform guarantee
-  covers the projection given `v0`.
+  covers the recovery (offsets or projection) given the base reconstruction.
 
 ## Determinism rules
 
@@ -126,6 +133,8 @@ The certified recovery separates what a decoder must reproduce bit for bit from 
 * The Legendre codec orthonormalizes its basis by modified Gram-Schmidt run twice in a fixed column order (not LAPACK QR),
   so the signs of the columns are fixed by construction and the encoder and the decoder agree on any platform.
 * Domain hashes cover stored data only, never a value derived through the platform's math library.
+* The header is sealed by its own `crc32` (contract 1.2.0), so the same input gives the same header bytes; a description
+  written before 1.2.0 has no such property and is read as before.
 
 ## Failure behaviour
 
@@ -134,6 +143,12 @@ Corruption and misuse raise, they do not decode silently.
 * `DescriptionError` (a `ValueError`) names the failed check of the container: bad magic, truncated header or streams,
   non-canonical header, schema violation, non-contiguous offsets, a `payload_bits` that is not eight times the stream bytes,
   a prefix rule, a failed CRC-32, trailing bytes, a codec or domain mismatch.
+* Both parts are protected. Each stream carries a CRC-32 since contract 1.1.0, and the header carries one of its own
+  canonical JSON since contract 1.2.0, so an altered parameter (an offset count, a bound) is refused by `from_bytes` and by
+  every decoder before anything of it is used. A description written before has no header `crc32` (and before 1.1.0 none
+  per stream): its header is read as it stands.
+* An offsets count above 65536 is refused, and the offsets decoder computes only the offsets its stream names, so no
+  header makes it allocate a table.
 * Before the contract carried a checksum, a bit flip inside a stream body was caught only when it broke the ANS state:
   300 random single-bit flips in the streams of a 64 x 64 Lorenzo description raised in 283 cases and decoded silently to a
   wrong field in 17 ([pull request 1](https://github.com/fsantibanezleal/CAOS_Teselado/pull/1)). Contract 1.1.0 adds a

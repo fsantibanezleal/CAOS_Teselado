@@ -24,7 +24,7 @@ from teselado.domain import Domain  # noqa: E402
 
 
 def smooth_field(shape, rng, noise=0.01, dtype="float64"):
-    """A smooth multi-scale field plus white noise (the builder of tests/conftest.py)."""
+    """A smooth multi-scale field plus white noise (the builder of tests/field_helpers.py)."""
     grids = np.meshgrid(*[np.linspace(0.0, 1.0, n) for n in shape], indexing="ij")
     f = np.zeros(shape)
     for k, g in enumerate(grids):
@@ -84,7 +84,7 @@ def _certified(dtype, k_func, regions, seed=0):
     eps = 2e-3 * float(x.max() - x.min())
     tau = 0.4 * eps
     labels = _given_labels(x.shape) if regions == "given" else None
-    codec = get("certified", regions=regions, block=8, functionals=k_func, base="lorenzo")
+    codec = get("certified", regions=regions, block=8, functionals=k_func, base="lorenzo", mechanism="projection")
     desc = Description.from_bytes(codec.encode(x, dom, eps, tau=tau, labels=labels).to_bytes())
     return codec, desc, dom, x, eps, tau, labels
 

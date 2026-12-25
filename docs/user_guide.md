@@ -20,7 +20,7 @@ pip install "teselado[learned]"       # + the learned codecs and the torch decod
 pip install "teselado[dev]"           # + pytest, ruff, jsonschema, build, scipy (to run the tests)
 ```
 
-Extras combine: `pip install "teselado[codecs,learned]"`. This guide describes release 0.01.003 (PyPI 0.1.3). To work on the
+Extras combine: `pip install "teselado[codecs,learned]"`. This guide describes release 0.01.004 (PyPI 0.1.4). To work on the
 source, install from a clone of the repository, `pip install -e ".[dev,codecs,learned]"`. For a CPU-only torch, install it first from the
 PyTorch CPU index (`pip install torch --index-url https://download.pytorch.org/whl/cpu`) as the CI does.
 
@@ -53,6 +53,45 @@ assert np.abs(y.astype("float64") - x).max() <= eps
 ```
 
 `bpv` is the payload bits per value, the header excluded. The decoded field has the source dtype and shape.
+
+### Coding the residual by differences and classes
+
+Where the spread of the residual changes across a field, `residual_coding="adaptive"` lets the encoder code it by its
+differences or with a few entropy classes, and it is never longer than the default ([codecs.md](codecs.md#coding-the-residual)).
+
+```python
+import numpy as np
+from teselado.codecs import get
+from teselado.domain import Domain
+from teselado.residual_coding import class_map, scan_layout
+
+rng = np.random.default_rng(0)
+x = np.cumsum(rng.normal(size=(256, 128)), axis=0)
+x[128:] += 8.0 * rng.normal(size=(128, 128))     # the lower half is much rougher than the upper one
+x = x.astype("float32")
+domain = Domain.grid(x.shape)
+eps = 1e-3 * float(x.max() - x.min())
+
+for mode in ("plain", "adaptive"):
+    desc = get("lorenzo", residual_coding=mode).encode(x, domain, eps)
+    coder = desc.header["streams"][0]["coder"]
+    print(mode, coder, len(desc.stream("residual")), "bytes of residual")
+    y = get("lorenzo").decode(desc, domain)        # the decoder needs no parameter
+    assert np.abs(y.astype("float64") - x).max() <= eps
+
+info = class_map(desc.stream("residual"), scan_layout(domain))
+print("classes:", info["n_classes"], "leaves:", len(info["leaves"]), "differences:", info["differences"])
+```
+
+It prints:
+
+```
+plain ans-static 29177 bytes of residual
+adaptive ans-classes 26584 bytes of residual
+classes: 2 leaves: 8 differences: True
+```
+
+A trained learned codec switches without retraining, `codec.variant(residual_coding="adaptive")`, over the same state.
 
 ## 2. Domains
 
@@ -177,25 +216,31 @@ eps = 1e-3 * float(x.max() - x.min())
 W = 16 * 16 * float(domain.weights()[0])             # the weight of a 16 x 16 region (cell volume 1)
 tau = 0.01 * eps * W
 
-codec = get("certified", base="lorenzo")              # beta "auto", anchor "auto"
+codec = get("certified", base="lorenzo")              # mechanism "auto": here the offsets of the quantizer
 d = codec.encode(x, domain, eps, tau=tau)             # verifies the bound and every integral before returning
 d = Description.from_bytes(d.to_bytes())
 y = codec.decode(d, domain)
 
 labels, n_regions = regions_for(domain, "blocks", 16)
-print("regions:", n_regions, " beta:", d.header["codec"]["params"]["beta"], " anchor:", d.header["codec"]["params"]["anchor"])
+p = d.header["codec"]["params"]
+print("regions:", n_regions, " mechanism:", p["mechanism"], " offsets per region:", p["offset_count"])
 print("max error / eps:", max_err_over_eps(x, y, eps))
 print("max integral error / tau:", integral_error_over_tau(x, y, domain.weights(), labels, n_regions, tau))
 plain = get("lorenzo").encode(x, domain, eps)
 print("bits per value: certified", round(d.bpv, 3), " plain lorenzo", round(plain.bpv, 3))
 
-r = recovery_inputs(d, domain)                        # what a browser decoder needs to redo the projection
+r = recovery_inputs(d, domain)                        # what a browser decoder needs to redo the recovery
 print(sorted(r)[:6], "...")
 ```
 
 Both printed ratios are at most 1.0 by construction, and the encoder raises `RuntimeError` if it cannot make them so. The
 baselines are registered under `lsq-projection` (keeps the integrals, may break the pointwise bound) and `tightened-bound`
-(keeps both by shrinking the bound, at a larger rate); compare them on your field before choosing:
+(keeps both by shrinking the bound, at a larger rate). Two published methods that hold both are registered too:
+`running-budget`, which gives every value the bound that the remaining error budget of its region allows (Jiao et al.,
+doi:10.14778/3574245.3574255; parameters `level_base` 2.0, `early_share` 1.0 or 2.0, and `tighten`, the search of its
+global bound), and `restore`, which runs a base codec and then stores source values exactly in every region out of tolerance (QPET, doi:10.14778/3742728.3742739;
+parameters `base`, `base_params` and `tighten`). What differs from the papers is in [codecs.md](codecs.md).
+Compare them on your field before choosing:
 
 ```python
 import numpy as np
@@ -208,15 +253,16 @@ domain = Domain.grid(x.shape)
 eps = 1e-3 * float(x.max() - x.min())
 tau = 0.01 * eps * 16 * 16
 
-for cid in ("certified", "tightened-bound", "lsq-projection"):
+for cid in ("certified", "tightened-bound", "running-budget", "restore", "lsq-projection"):
     codec = get(cid, block=16)
     d = codec.encode(x, domain, eps, tau=tau)
     y = codec.decode(d, domain)
     print(cid, round(d.bpv, 3), "bits per value, max error / eps =", round(max_err_over_eps(x, y, eps), 3))
 ```
 
-Options of `certified`: `beta` (a number, or `"auto"`), `anchor` (`"none"`, `"means"`, `"auto"`; use `"means"` or `"auto"` on a
-field with a near-constant background), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
+Options of `certified`: `mechanism` (`"auto"`, `"offset"`, `"projection"`; see [codecs.md](codecs.md)), `offset_count`
+and `offset_choice` (the offset mechanism), and for the projection `beta` (a number, or `"auto"`), `anchor` (`"none"`, `"means"`, `"auto"`; use `"means"` or `"auto"` on a
+field with a near-constant background; giving any of `beta`, `anchor`, `offsets` or `target_prediction` selects the projection), `offsets` (1, 2, 4, 8, 16, 32 or `"auto"`, the grid offsets a region chooses among on
 a base such as `lorenzo`), `regions` (`blocks`, `leaves`, `given` with `labels=`), `block`, `functionals`
 (1, or 3 to keep two moments as well), `base` and `base_params` (any registered codec; a base that carries a trained state
 is passed to `with_base`, as in section 6).
@@ -300,13 +346,13 @@ tau = 0.01 * eps * 8 * 8
 base = get("tessellation", width=16, siren_width=16, p_max=16, p_min=8).init_untrained(float(x.min()), float(x.max()))
 tesela = TeselaCodec.with_base(base, block=8)             # the certified codec around a trained tessellation
 d = tesela.encode(x, domain, eps, tau=tau)
-y_numpy = tesela.decode(d, domain)                        # projection in numpy (the reference)
-y_torch = tesela.decode(d, domain, backend="torch", device="cpu")   # projection in torch float64; "cuda" on a GPU
+y_numpy = tesela.decode(d, domain)                        # recovery in numpy (the reference)
+y_torch = tesela.decode(d, domain, backend="torch", device="cpu")   # the same sum in torch float64; "cuda" on a GPU
 print("numpy against torch, largest difference:", float(np.abs(y_numpy - y_torch).max()))
 print("max error / eps:", float(np.abs(y_numpy.astype("float64") - x).max() / eps))
 ```
 
-`backend="torch"` computes only the projection on the device; a missing torch extra or an unavailable CUDA device is an error,
+`backend="torch"` computes only the recovery (the offset sum, or the projection) on the device; a missing torch extra or an unavailable CUDA device is an error,
 never a silent fallback.
 
 ## Troubleshooting
@@ -328,7 +374,7 @@ never a silent fallback.
 | The bytes of a learned description differ on another machine | By design: torch rounds differently across platforms. The bound and the integrals hold on the machine that wrote it; a description is reproducible on the same machine and library versions ([pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8)) |
 | `test_set_field_bytes_unchanged` skipped | The pinned hash is platform specific and is skipped elsewhere |
 | pytest fails at start in an environment with an old `zarr` or `numcodecs` plugin | Run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (observed by the authors with release 0.01.000) |
-| `tesela` encode takes tens of seconds | The automatic anchor and the automatic box share run the base 12 times, and each run codes every tree of the tree guard: 42 to 55 s on a 128 x 384 field on CPU with release 0.01.003 ([measured here](tessellation_theory.md), section 9). Fix `beta` and `anchor` (3.2 to 4.4 s there), or build the base with `tree_guard=False` (21 to 34 s) |
+| `tesela` encode takes tens of seconds | The recovery is the projection: `mechanism="projection"`, three functionals or one of `beta`, `anchor` and `offsets` was given, or the count of offsets passed 4096. Its automatic anchor and box share run the base 12 times, and each run codes every tree of the tree guard: 42 to 55 s on a 128 x 384 field on CPU ([measured here](tessellation_theory.md), section 9). Leave those parameters out, so that the offsets run the base once (0.8 to 6.0 s a field there), or fix both `beta` and `anchor` (3.2 to 4.4 s), or build the base with `tree_guard=False` (21 to 34 s) |
 
 Sources of the figures above: [tessellation_theory.md](tessellation_theory.md), section 9, and
 [pull request 8](https://github.com/fsantibanezleal/CAOS_Teselado/pull/8).

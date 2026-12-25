@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from conftest import smooth_field
+from field_helpers import smooth_field
 
 from teselado.codecs import NotApplicableError, get
 from teselado.domain import Domain

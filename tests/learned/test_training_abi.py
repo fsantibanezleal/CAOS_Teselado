@@ -15,15 +15,25 @@ LEARNED = Path(__file__).resolve().parents[2] / "teselado" / "learned"
 # tessellation.py: re-pinned for the tree guard (encode-only; fit and the checkpoint loader do not call it).
 # base.py, train.py, setfield.py: re-pinned for the scaling hook and set-field's deviation scale; only set-field's
 # training changed, so training_abi gives it its own entry and TRAINING_ABI stays 1.
+# setfield.py, tessellation.py, tokenizer.py: re-pinned for the residual grid. Each gained `residual_grid = True` and a
+# `_prediction` method cut out of `_decode`, which is now that prediction plus the residual. `fit`, the losses, the
+# networks and the checkpoint loader call neither, so what is trained and how it loads are unchanged.
+# base.py, setfield.py, tessellation.py, tokenizer.py: re-pinned for `residual_coding`, an encode-time choice of how the
+# residual's integers are coded. It stays out of `arch_params()` and of the state, and `fit`, the losses, the networks
+# and the checkpoint loader do not use it.
+# tessellation.py: re-pinned for the record of a kept fixed tree, moved to certify.recording_base (encode-only).
+# tessellation.py, tokenizer.py: re-pinned for the sealed header (checked before a decode, rebuilt after an
+# encode); fit and the loader use neither.
+# nets.py: re-pinned for the dead-code keyword the library supports: the same reset rule, so nothing trained changes.
 PINNED = {
     "aepredictor.py": "f720ee98aa9279fd529943721ff1a50f343e18241d70357281a5fa06b4563b83",
-    "base.py": "09eb143706a088abac5b76a00f5825e3c1bb688837dcc7f3d001399691349f23",
+    "base.py": "4d0b1c503a1e94263a8eee141277bce9dce16b55c681e077234f038e19a8cb85",
     "checkpoint.py": "e3da39ee6ec88f51a95f78f8170f545004be0657f153b9450d9901664679f5f1",
-    "nets.py": "2ecc94fd66f6c63cb58f55fcd4e3297212d887b71d267f3a9dba2c20387bf21a",
+    "nets.py": "f1839dfb895a127f1a7e193b66d4139fe8e7cd8bd98848e191ebf6a63a82effd",
     "project.py": "bc3947d901495138b0b939846afceff0cc4e654293a051d83380e6a4f50d6e39",
-    "setfield.py": "dae357ae2989cb267f4b2bb2581b5714854ee155b2cd73b5fa54dd2f2c5f48ad",
-    "tessellation.py": "aefe207fcf8a0518b7712ca0bc9eca0412fa700f9998b144aaf071e831b783d2",
-    "tokenizer.py": "66e4549329fc07833f613640b1afdf0b33eb72530266e068ade119ed842d66dd",
+    "setfield.py": "aa6a1c9b503a53525ebe81275a63ed96c18af8ee1bb02eee3cef441ef5b8478d",
+    "tessellation.py": "638396c933205f1b31435f052fdcee5b34891e05735d8f3ae41d58ade74798e1",
+    "tokenizer.py": "aea93b4a51d1f03754f376689a8e176665265de150631da06be424ec48734dbe",
     "train.py": "8b868a4ac795b66c41e7df0e555705d60265fdef275c8f69f93067d3e2b27f14",
 }
 

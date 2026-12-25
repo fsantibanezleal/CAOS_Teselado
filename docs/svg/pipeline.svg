@@ -35,7 +35,7 @@
   <rect x="118" y="204" width="86" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
   <text x="161" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">len(header)</text>
   <rect x="212" y="204" width="270" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
-  <text x="347" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">header: canonical JSON, schema 1.1.0</text>
+  <text x="347" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">header: canonical JSON, schema 1.2.0</text>
   <rect x="490" y="204" width="110" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>
   <text x="545" y="228" text-anchor="middle" font-size="12" fill="#e6edf3">stream 1</text>
   <rect x="608" y="204" width="110" height="38" rx="4" fill="#0d1117" stroke="#3fb950"/>

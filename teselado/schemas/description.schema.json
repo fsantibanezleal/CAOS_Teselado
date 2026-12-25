@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "description.schema.json",
   "title": "DescriptionHeader",
-  "description": "The JSON header of a teselado description container (contract description 1.1.0). The container is the 4-byte magic TSD1, the header length as an unsigned 32-bit little-endian integer, the header as canonical UTF-8 JSON (sorted keys, separators ',' and ':'), then the streams concatenated in header order. The header holds only what is fixed by the codec, its parameters, the domain and the bound; everything that varies per field travels in a stream, so payload_bits is the rate of the field. Rules the schema cannot state, checked by teselado.description.Description.from_bytes and the engine tests: stream offsets start at 0 and are contiguous in order; the sum of stream bytes times 8 equals payload_bits; prefix levels strictly increase, their stream counts and bits do not decrease and their bounds do not increase; every prefix's streams count is at most the number of streams; domain.n_values equals the product of domain.shape when a shape is given; a stream that carries crc32 is refused when the CRC-32 of its bytes differs. crc32 and the offsets are integrity and layout fields, not information about the field, and stay out of payload_bits like the rest of the header.",
+  "description": "The JSON header of a teselado description container (contract description 1.2.0). The container is the 4-byte magic TSD1, the header length as an unsigned 32-bit little-endian integer, the header as canonical UTF-8 JSON (sorted keys, separators ',' and ':'), then the streams concatenated in header order. The header holds only what is fixed by the codec, its parameters, the domain and the bound; everything that varies per field travels in a stream, so payload_bits is the rate of the field. Rules the schema cannot state, checked by teselado.description.Description.from_bytes and the engine tests: stream offsets start at 0 and are contiguous in order; the sum of stream bytes times 8 equals payload_bits; prefix levels strictly increase, their stream counts and bits do not decrease and their bounds do not increase; every prefix's streams count is at most the number of streams; domain.n_values equals the product of domain.shape when a shape is given; a stream that carries crc32 is refused when the CRC-32 of its bytes differs. Since 1.2.0 the header carries its own crc32 (the property below), and a header whose crc32 differs from the one computed is refused; a header without it is read as before. crc32 and the offsets are integrity and layout fields, not information about the field, and stay out of payload_bits like the rest of the header.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "codec", "domain", "value", "bound", "conservation", "streams", "prefixes", "payload_bits"],
@@ -74,7 +74,7 @@
         "properties": {
           "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]*$" },
           "role": { "enum": ["tree", "symbols", "residual", "escapes", "side", "lossless", "external", "prefix"] },
-          "coder": { "enum": ["ans-static", "raw", "zstd", "external"], "description": "ans-static: a static-model asymmetric numeral system stream with its symbol table in front; raw: little-endian fixed-width values; zstd: a zstandard frame; external: the bytes of another codec (SZ3, ZFP, SPERR)." },
+          "coder": { "enum": ["ans-static", "ans-classes", "raw", "zstd", "external"], "description": "ans-static: a static-model asymmetric numeral system stream with its symbol table in front; raw: little-endian fixed-width values; ans-classes (since 1.2.0): a residual coded by its differences or by entropy classes on a pruned tree, its first byte zero, every part under a static-model asymmetric numeral system; zstd: a zstandard frame; external: the bytes of another codec (SZ3, ZFP, SPERR)." },
           "offset": { "type": "integer", "minimum": 0, "description": "Byte offset from the first byte after the header." },
           "bytes": { "type": "integer", "minimum": 0 },
           "count": { "type": "integer", "minimum": 0, "description": "The number of symbols or values the stream holds." },
@@ -97,6 +97,7 @@
         }
       }
     },
-    "payload_bits": { "type": "integer", "minimum": 0, "description": "Eight times the sum of the stream bytes: the rate of the field, header excluded." }
+    "payload_bits": { "type": "integer", "minimum": 0, "description": "Eight times the sum of the stream bytes: the rate of the field, header excluded." },
+    "crc32": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Since 1.2.0: the CRC-32 (ISO-HDLC, zlib.crc32) of the canonical JSON of the header without this property; written by every encoder, absent from headers written before 1.2.0." }
   }
 }

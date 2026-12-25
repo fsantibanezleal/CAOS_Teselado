@@ -169,7 +169,8 @@ def test_headers_validate_against_the_schema():
         if getattr(codec, "trainable", False):
             continue  # needs a fitted state; tests/codecs/test_headers.py covers the trainable codecs
         for dom, x in cases:
-            kw = {"tau": 0.5} if codec.supports_conservation else {}  # conserving codecs need a tolerance
+            # conserving codecs need a tolerance, and offset-grid takes its offset count from one
+            kw = {"tau": 0.5} if codec.supports_conservation or codec_id == "offset-grid" else {}
             try:
                 desc = codec.encode(x, dom, 1e-2, eps_rel=1e-3, value_range=(float(x.min()), float(x.max())), **kw)
             except NotApplicableError:
@@ -249,6 +250,7 @@ def test_every_single_bit_flip_in_the_streams_of_a_real_description_is_detected(
 
 def test_a_header_without_crc32_still_reads():
     h = copy.deepcopy(_desc().header)
+    del h["crc32"]  # a header written before 1.2.0 has no seal either
     for s in h["streams"]:
         del s["crc32"]
     body = b"\x01" * 10 + b"\x02" * 6

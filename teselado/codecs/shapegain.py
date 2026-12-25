@@ -21,6 +21,7 @@ from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.entropy import decode_ints, encode_ints
 from teselado.quantize import lloyd
+from teselado.residual_coding import pop_mode, scan_layout
 
 
 @register
@@ -35,15 +36,17 @@ class ShapeGainVqCodec(TrainableMixin, Codec):
 
     id = "shape-gain-vq"
     bit_exact_decode = False
+    residual_grid = True
 
     @classmethod
     def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
         sha = cls._pop_state_sha(params)
         patch = check_patch_param(params, "patch", 8, 2, 32)
         bits = check_patch_param(params, "codebook_bits", 8, 1, 16)
+        mode = pop_mode(params)
         if params:
             raise ValueError(f"unknown shape-gain-vq parameters {sorted(params)}")
-        out: dict[str, Any] = {"patch": patch, "codebook_bits": bits}
+        out: dict[str, Any] = {"patch": patch, "codebook_bits": bits, **mode}
         if sha is not None:
             out["state_sha256"] = sha
         return out
@@ -82,7 +85,7 @@ class ShapeGainVqCodec(TrainableMixin, Codec):
         index = np.zeros(patches.shape[0], dtype=np.int64)
         index[nz] = np.argmax(centered[nz] @ book.T, axis=1)  # ties go to the lowest index
         pred = assemble_patches(mhat[:, None] + (gain_q * unit)[:, None] * book[index], domain.shape, P)
-        res = code_residual(u, pred, eps)[0]
+        res = code_residual(u, pred, eps, scan_layout(domain), self.residual_mode)[0]
         return [
             StreamSpec("side", "side", "raw", 0, b""),
             StreamSpec("symbols.mean", "symbols", "ans-static", int(mhat.size), mean_bytes),
@@ -92,6 +95,10 @@ class ShapeGainVqCodec(TrainableMixin, Codec):
         ]
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        pred = self._prediction(streams, domain, eps, params)
+        return decode_residual(pred, streams, eps, scan_layout(domain)).astype(dtype)
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         self._need_state(domain, params)
         for name in ("symbols.mean", "symbols.gain", "symbols.index", "residual"):
             if name not in streams:
@@ -108,5 +115,4 @@ class ShapeGainVqCodec(TrainableMixin, Codec):
             raise ValueError("a shape index lies outside the codebook")
         index = np.zeros(n, dtype=np.int64)
         index[nz] = idx
-        pred = assemble_patches(mhat[:, None] + (gain_q * (eps * P))[:, None] * book[index], domain.shape, P)
-        return decode_residual(pred, streams, eps).astype(dtype)
+        return assemble_patches(mhat[:, None] + (gain_q * (eps * P))[:, None] * book[index], domain.shape, P)

@@ -10,7 +10,7 @@
 `teselado` is the engine of [Tesela](https://github.com/fsantibanezleal/CAOS_Tesela). It cuts a field into patches, describes
 each patch with a few discrete symbols plus a correction, and recovers the field from that description with two guarantees
 that hold on every decoder platform the product measures: every recovered value is within `eps` of the source, and the
-weighted integral of every region is within `tau` of the source's. Release 0.01.003 is on PyPI as `teselado` 0.1.3.
+weighted integral of every region is within `tau` of the source's. Release 0.01.004 is on PyPI as `teselado` 0.1.4.
 
 ---
 
@@ -27,14 +27,16 @@ reduction each leave a gap:
   tolerance in a published study;
 * **learned tokenizers and neural compressors** give compact discrete codes, but take no error-bound target and carry no
   guaranteed maximum error;
-* **the published ways to keep integrals** either project the decoded field (which loses the pointwise bound) or tighten
-  the pointwise bound until the integrals follow (which costs a large rate).
+* **the published ways to keep integrals beside a pointwise bound** project the decoded field, or give each value the bound
+  that its region's remaining error budget allows, or tighten the bound and store source values in the regions that still
+  fail; each pays for the integrals in bits.
 
-![One region: values move inside their boxes to meet the integral](docs/svg/certified_projection.svg)
+![One region: its summed error against the offset of the quantizer](docs/svg/certified_offsets.svg)
 
-The figure is the central idea: the base reconstruction `v0` of a region is within `eps_q` of the source, and the decoder moves
-every value by a clipped shift inside a box of half-width `b`, so the pointwise bound holds whatever the shift is, while the
-shift is chosen so that the weighted sum over the region meets its stored target.
+The figure is the central idea. The decoder quantizes the residual of each region on a grid that is shifted by one of K
+offsets; shifting the grid moves every value's rounding by less than one step, so the region's weighted error sweeps a
+tolerance band and, with enough offsets, one of them keeps it inside. Nothing is projected and the pointwise bound is that
+of the quantizer. The field of the figure is a density field of The Well (CC BY 4.0).
 
 ### 3. KPIs: impact and value
 
@@ -62,7 +64,7 @@ string, a **description**: a tessellation of the domain into patches, a few disc
 an error-bounded residual. The decoder rebuilds the field within `eps` of the source at every value. Every codec checks the
 bound itself (it decodes inside `encode`) and stores any value it could not hold exactly, so the guarantee is verified, not
 assumed. The `certified` codec wraps any error-bounded codec and additionally keeps the weighted integral of every region
-within `tau`; the `tessellation` codec chooses the tiling and the number of symbol levels per patch from the actual coded
+within `tau`, by the offset of its quantizer where it has a residual grid and by projection otherwise; the `tessellation` codec chooses the tiling and the number of symbol levels per patch from the actual coded
 bits and records a certified bound for every prefix of its symbols, so a truncated description decodes with its own error
 bars; the `tesela` codec is the two together.
 
@@ -93,19 +95,25 @@ $$q_i = \operatorname{rint}\!\Big(\frac{u_i - p_i}{2\varepsilon}\Big),\qquad \ha
 with $q$ entropy coded by a static-model asymmetric numeral system. Whatever float rounding leaves outside $\varepsilon$ goes to an
 `escapes` stream, found by decoding in the encoder.
 
-**Certified recovery.** The base codec runs at $\varepsilon_q = \varepsilon - b - \delta - s$ ($b = \beta\varepsilon$ the box, $\delta$ the
-decoder tolerance, $s$ arithmetic slack). The encoder stores the region integrals quantized with step $2\tau'$. The decoder
-computes $r_k = \hat m_k - \sum_{i\in P_k} w_i v^0_i$ and outputs
-$$v_i = v^0_i + \operatorname{clip}(\lambda_k, -b_i, b_i),\qquad \sum_{i\in P_k} w_i \operatorname{clip}(\lambda_k,-b_i,b_i) = r_k. \tag{3}$$
-Since the clip bounds every shift by $b$, $|v_i - u_i| \le b + \delta + \varepsilon_q \le \varepsilon$ for any multiplier a platform computes;
-the integrals hold whenever the region is feasible, which the encoder ensures by refining the values of an infeasible region.
-Proof, solvers and the mean anchor: [docs/certified_recovery_theory.md](docs/certified_recovery_theory.md).
+**Certified recovery.** With one integral a region and a base codec whose residual has a grid (`lorenzo`, the patch codecs,
+the learned codecs except `ae-predictor`), the base runs at $\varepsilon_q = \varepsilon - \delta - \sigma$ ($\delta$ the decoder
+tolerance, $\sigma$ arithmetic slack) and every region takes one of
+$K = \lfloor \varepsilon_q W_{\max} / \tau' \rfloor + 1$ offsets $o_j = (j - \lfloor K/2 \rfloor)\, s / K$ of its quantizer, with
+$s = 2\varepsilon_q$ and $W_k = \sum_{i \in P_k} w_i$:
+$$q_i = \operatorname{rint}\!\Big(\frac{u_i - p_i - o_{j(k)}}{s}\Big), \qquad v_i = p_i + \big(s\, q_i + o_{j(k)}\big). \tag{3}$$
+Every value keeps $|v_i - u_i| \le \varepsilon$, and some offset keeps $|\sum_{P_k} w_i (v_i - u_i)| \le \tau$. The indices travel in
+an `offsets` stream. Where the offsets do not apply (another base, three functionals, or a projection parameter given),
+the base runs at a tighter bound and the decoder projects its output, inside a box of half-width $b = \beta\varepsilon$, onto the
+stored region integrals. Existence theorem, both mechanisms, proofs and measured cost:
+[docs/certified_recovery_theory.md](docs/certified_recovery_theory.md).
 
 **Tessellation by coded bits.** The optimal cost of a node of the candidate tree is
 $$J^*(n) = \chi(n) + \min\Big(\min_{l} J_{\rm leaf}(n,l),\ \sum_{c\in\text{children}(n)} J^*(c)\Big), \tag{4}$$
 where $J_{\rm leaf}(n,l)$ is the number of bits to code node $n$ as one patch with $l$ residual quantizers (symbols plus
 residual) and $\chi(n)$ is the one flag of a decision node. A bottom-up pass gives the tessellation of minimum total cost;
 each patch and prefix stores a bound $B(j) = \varepsilon\,2^{j/8}$ at least as large as the error of that prefix. Details:
+The residual is coded as its codes or their differences, with one static table or with entropy classes named on a pruned
+tree; at the bounds measured that coding, not the learned symbols, gives most of the gain. Details:
 [docs/tessellation_theory.md](docs/tessellation_theory.md).
 
 ### 8. Architecture
@@ -119,17 +127,26 @@ platform (`learned`) are extras that register their codecs when imported. See [d
 
 ![Encode, verify, container, decode, project](docs/svg/pipeline.svg)
 
+![The residual coded in classes on a tree](docs/svg/residual_classes.svg)
+
+The residual of a field of The Well (CC BY 4.0), its class map and the bytes of one table against the map and two classes.
+
 ### 10. Features
 
 * Four domain kinds with quadrature weights and a content hash: grid (1 to 3 axes), latitude-longitude grid, 2D triangle
   mesh, point cloud.
 * A registry of codecs behind one protocol: the Lorenzo predictor, zstd, SZ3, ZFP and SPERR wrappers, three patch
   codecs (principal components, shape-gain codebook, Legendre polynomials), five learned tokenizers, the bound-targeted
-  tessellation and three conserving codecs (see [docs/codecs.md](docs/codecs.md)).
+  tessellation and the conserving codecs `certified`, `tesela`, `lsq-projection`, `tightened-bound`, `running-budget` and
+  `restore`, plus `offset-grid`, the offsets chosen with no tolerance, as the reference for the price of conservation
+  (see [docs/codecs.md](docs/codecs.md)).
 * A pointwise bound verified inside `encode` for every codec, with exact storage of any value a codec could not hold.
-* The certified conservative recovery: a pointwise bound and every region integral at once, on any error-bounded base codec,
-  with value-level refinement, an automatic box share, a mean-anchored base and region grid offsets.
-* Decoder platforms of the certified projection: numpy reference, torch on CPU and CUDA in float64.
+* Certified conservative recovery: a pointwise bound and every region integral at once, by the offset of the quantizer
+  where the base has a residual grid, and otherwise by projection on any error-bounded base codec, with value-level
+  refinement, an automatic box share, a mean-anchored base and region grid offsets.
+* The residual of the codecs with a residual grid coded plain or adaptive (differences and entropy classes on a pruned
+  tree).
+* Decoder platforms of the certified recovery: numpy reference, and torch on CPU and CUDA in float64 for the projection and the offsets.
 * Bound-targeted tessellation by optimal tree pruning on the estimated coded bits, with a guard that also codes every fixed
   tree of the patch range and keeps the fewest payload bits, certified bounds per patch and prefix and truncatable
   descriptions.
@@ -143,7 +160,7 @@ platform (`learned`) are extras that register their codecs when imported. See [d
 
 ### 11. Metrics and status
 
-Status: release 0.01.003 (PyPI version 0.1.3, the same release without the zero padding), development status alpha.
+Status: release 0.01.004 (PyPI version 0.1.4, the same release without the zero padding), development status alpha.
 Every release is archived on Zenodo under the concept DOI [10.5281/zenodo.25512156](https://doi.org/10.5281/zenodo.25512156)
 (release 0.01.000: [10.5281/zenodo.25512157](https://doi.org/10.5281/zenodo.25512157); each later release gets its own version DOI under the concept DOI). Python 3.11 or newer; core dependencies
 `numpy>=1.26` and `constriction>=0.4`. Continuous integration runs the tests on Python 3.11 and 3.13 and checks that the core
@@ -154,13 +171,15 @@ page with the command that reproduces the figure.
 
 | Quantity | Value | Source |
 |---|---|---|
-| Rate of `certified` over plain Lorenzo, 256 x 256 synthetic power-law field (slope -3), 16 x 16 blocks, eps 1e-3 of the range, tau 0.01 eps W, `beta="auto"` | 1.0189 (199928 against 196216 payload bits) | [test_certified.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/certify/test_certified.py), `test_rate_overhead_is_recorded_and_bounded` |
-| The same ratio, median over 12 held-out fields of a turbulent radiative layer case (The Well, 128 x 384), eps 1e-2, 1e-3, 1e-4 of the range (release 0.01.002) | 1.073, 1.044, 1.027 | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
+| Rate of `certified` over plain Lorenzo, 256 x 256 synthetic power-law field (slope -3), 16 x 16 blocks, eps 1e-3 of the range, tau 0.01 eps W, the offsets (release 0.01.004) | 0.9969 (195608 against 196216 payload bits); the price of conservation is measured against `offset-grid`, see the theory page | [test_certified.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/certify/test_certified.py), `test_rate_overhead_is_small` |
+| The same field with the projection, `beta="auto"` | 1.0189 (199928 against 196216) | same file, `test_rate_overhead_is_recorded_and_bounded` |
+| `certified` over plain Lorenzo on 77 validation fields of nine public datasets (grids, a latitude-longitude grid, meshes and 3-D blocks), eps 1e-2, 1e-3, 1e-4 of the range (release 0.01.004) | median per case and bound between 0.70 and 1.16, below 1 in 21 of the 27; fewer bits than `restore`, `running-budget` and `tightened-bound` in 224 of 231 pairs of field and bound | [the table](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/certified_recovery_theory.md#81-payload-over-plain-lorenzo-release-001004) and [its data](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/data/payload_0_01_004.csv) |
+| The same ratio with the projection, median over 12 held-out fields of a turbulent radiative layer case (The Well, 128 x 384), eps 1e-2, 1e-3, 1e-4 of the range (release 0.01.002) | 1.073, 1.044, 1.027 | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
 | Largest error over eps and largest integral error over tau on those fields (release 0.01.002) | 0.9984 and 0.9889 | [pull request 23](https://github.com/fsantibanezleal/CAOS_Teselado/pull/23) |
 | Certified over measured prefix bound of the tessellation, 37 x 34 synthetic fields, tiny network, every patch at three quantizers | median 1.037, maximum 1.090 | [test_tessellation.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/learned/test_tessellation.py), `test_prefix_bounds_hold_and_are_tight` |
 | Estimated over actual coded bits of the pruned tessellation, 128 x 384 synthetic field, eps 1e-3 of the range, 300 CPU training steps | 0.974 | [command](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/tessellation_theory.md), section 9 |
 | `set-field` validation relative L2 over that of the patch means alone, 3,000 steps (not a finished training) | PDEBench diffusion-reaction, patch 16: 0.824, 0.777, 0.686 (seeds 0, 1, 2); PDEBench shallow water, patch 8: 0.348; AirfRANS pressure, leaf 256: 0.840 | [pull request 30](https://github.com/fsantibanezleal/CAOS_Teselado/pull/30) |
-| Encode time of `tesela` with default parameters, 128 x 384 synthetic field, untrained network, CPU (i9-14900HX, 8 torch threads, machine shared with other work) | 42 to 55 s over two runs; 21 to 34 s with `tree_guard=False` on the base; 3.2 to 4.4 s with `beta=0.05`, `anchor="none"` | [learned_cases.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/learned/learned_cases.py) and the [command](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/tessellation_theory.md), section 9 |
+| Encode time of `tesela` with the projection, 128 x 384 synthetic field, untrained network, CPU (i9-14900HX, 8 torch threads, machine shared with other work) | 42 to 55 s over two runs; 21 to 34 s with `tree_guard=False` on the base; 3.2 to 4.4 s with `beta=0.05`, `anchor="none"` | [learned_cases.py](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/tests/learned/learned_cases.py) and the [command](https://github.com/fsantibanezleal/CAOS_Teselado/blob/main/docs/tessellation_theory.md), section 9 |
 
 The overhead of the certified recovery depends on the field and is larger on fields that are mostly a near-constant background;
 the product's benchmark reports it per case.
@@ -243,14 +262,16 @@ teselado/
   entropy.py           static-model ANS coding of integer symbols
   description.py       the container, StreamSpec, header schema and checks
   metrics.py           error, spectral and region-integral metrics
-  certify.py           certified conservative recovery and its projection solvers
-  conserve_baselines.py  lsq-projection and tightened-bound
+  certify.py           certified conservative recovery: offsets and projection solvers
+  offsets.py           the offsets of the quantizer: count, errors, choice, stream
+  residual_coding.py   the residual plain, differenced or in entropy classes on a tree
+  conserve_baselines.py  lsq-projection, tightened-bound, running-budget, restore, offset-grid
   training_abi.py      the training fingerprint per codec
   tessellate.py        candidate trees, cost model, optimal pruning, tree flags
   codecs/              base (protocol, registry, escapes), lorenzo, external, pod, shapegain, legendre, residual
   learned/             tokenizers, set-field, tessellation and tesela, training, checkpoints, torch projection
-  schemas/             description.schema.json (contract description 1.1.0)
-docs/                  architecture, theory, codecs, container, training, user guide, history, references; svg/
+  schemas/             description.schema.json (contract description 1.2.0)
+docs/                  architecture, theory, codecs, container, training, user guide, history, references; svg/; data/ (the payloads behind the tables)
 tests/                 core, codecs, certify, tessellate, learned
 .github/workflows/     ci.yml, publish.yml
 ```
@@ -276,7 +297,9 @@ tests/                 core, codecs, certify, tessellate, learned
 | `LegendreCodec` | `teselado.codecs.legendre` | `legendre` |
 | `residual_codes`, `code_residual`, `decode_residual`, `patch_grid`, `extract_patches`, `assemble_patches`, `encode_means`, `decode_means`, `check_patch_param`, `TrainableMixin` | `teselado.codecs.residual` | The shared residual step, patch geometry, patch means and the trainable state |
 | `CertifiedCodec`, `regions_for`, `project`, `feasible`, `recovery_inputs` | `teselado.certify` | The certified recovery, its regions, projection, feasibility test and the inputs of a browser decoder |
-| `LsqProjectionCodec`, `TightenedBoundCodec` | `teselado.conserve_baselines` | The two constraint baselines |
+| `offset_count`, `offset_table`, `region_errors`, `changed_symbols`, `choose`, `pack_offsets`, `unpack_offsets`, `offsets_stream`, `read_offsets` | `teselado.offsets` | The offsets of the quantizer: how many, their values, the error of each region under each, the choice and the stream |
+| `class_map`, `encode_codes`, `decode_codes`, `value_bits`, `scan_layout`, `check_mode`, `pop_mode`, `header_params`, `MODES`, `CLASSES`, `MAX_CLASSES` | `teselado.residual_coding` | The adaptive coding of the residual integers and the reading of its class map |
+| `LsqProjectionCodec`, `TightenedBoundCodec`, `RunningBudgetCodec`, `RestoreCodec`, `OffsetGridCodec` | `teselado.conserve_baselines` | The constraint baselines and the offsets reference |
 | `bound_value`, `bound_index`, `CandidateTree`, `leaves_from_choices`, `tree_flags`, `encode_tree`, `decode_tree`, `StreamModel`, `NodeData`, `Models`, `mean_steps`, `models_all`, `models_leaves`, `leaf_cost_parts`, `leaf_costs`, `estimate_by_stream`, `Pruning`, `prune`, `OptimizeResult`, `optimize`, `ideal_bits`, `stream_table_bytes` | `teselado.tessellate` | Candidate trees, cost model, optimal pruning, tree flag stream, bound grid (torch-free) |
 | `VqVaeCodec`, `FsqCodec`, `ResidualFsqCodec` | `teselado.learned.tokenizer` | `vqvae`, `fsq`, `rfsq` |
 | `AePredictorCodec`, `BlockAutoencoder` | `teselado.learned.aepredictor` | `ae-predictor` and its autoencoder |
@@ -292,8 +315,8 @@ tests/                 core, codecs, certify, tessellate, learned
 ### 16. Documentation
 
 * [docs/architecture.md](docs/architecture.md): modules, extras, the registry, decoder platforms, determinism rules
-* [docs/certified_recovery_theory.md](docs/certified_recovery_theory.md): the projection, the guarantee and its proof, the solvers
-* [docs/tessellation_theory.md](docs/tessellation_theory.md): candidate trees, the cost, pruning, certified prefixes
+* [docs/certified_recovery_theory.md](docs/certified_recovery_theory.md): the offsets and the projection, the existence theorem, proofs, measured cost, related work
+* [docs/tessellation_theory.md](docs/tessellation_theory.md): candidate trees, the cost, pruning, certified prefixes, the residual classes
 * [docs/codecs.md](docs/codecs.md): every registered codec
 * [docs/container.md](docs/container.md): the byte layout and the checks
 * [docs/training.md](docs/training.md): `fit`, its record, checkpoints

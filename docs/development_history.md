@@ -1,10 +1,11 @@
 # Development history
 
-Four releases have been published, each on PyPI and archived on Zenodo under the concept DOI
+Five releases have been published, each on PyPI and archived on Zenodo under the concept DOI
 [10.5281/zenodo.25512156](https://doi.org/10.5281/zenodo.25512156):
 
 | Release | PyPI | Date | Version DOI |
 |---|---|---|---|
+| 0.01.004 | 0.1.4 | 2026-12-24 | under the concept DOI |
 | 0.01.003 | 0.1.3 | 2026-12-24 | [10.5281/zenodo.25600705](https://doi.org/10.5281/zenodo.25600705) |
 | 0.01.002 | 0.1.2 | 2026-12-22 | [10.5281/zenodo.25520518](https://doi.org/10.5281/zenodo.25520518) |
 | 0.01.001 | 0.1.1 | 2026-12-22 | [10.5281/zenodo.25515018](https://doi.org/10.5281/zenodo.25515018) |
@@ -13,6 +14,55 @@ Four releases have been published, each on PyPI and archived on Zenodo under the
 The entries below are grouped by release, newest first, from `CHANGELOG.md`, the merge commits of `develop`
 (`git log --merges`) and the texts of the pull requests. Each entry says what changed and why, and points to the page
 that holds the method.
+
+## 0.01.004 (2026-12-24)
+
+### #50 Release 0.01.004 ([pull request 50](https://github.com/fsantibanezleal/CAOS_Teselado/pull/50))
+
+PyPI 0.1.4, carrying #40, #41, #44, #45, #46 and #49. Trained models stay current: nothing that `fit` runs has changed its result.
+
+### #49 Payloads measured on 77 validation fields (merge ecfcac7, 2026-12-24; [pull request 49](https://github.com/fsantibanezleal/CAOS_Teselado/pull/49))
+
+Section 8.1 of the certified recovery page with the code of this release: every method that holds region integrals, the offsets
+with no integral asked and the bases with classes, on nine public datasets at three bounds, with the bits of every field as data
+files. The certified recovery wrote fewer bits than the other methods that hold both guarantees in 224 of the 231 pairs of field
+and bound; the page names the seven others and why.
+
+### #46 Corrections of an independent review (merge 6287049, 2026-12-24; commits 955789b, f9867cc, 14ffca3, e364ee6, 107a8c5, b0938e1, 2f94bc1, 57e8652, 0528245, b551633; [pull request 46](https://github.com/fsantibanezleal/CAOS_Teselado/pull/46))
+
+A review by a reader other than the authors of the code attacked both guarantees with about 23,000 encodes and found no
+violation. It found that an altered header could decode to a wrong field in silence, so every header is now sealed with its own
+CRC-32; that the `rate` choice of the offsets was not measured with the coder an adaptive base writes with, so its final
+candidates now are; and that `running-budget` lacked the search of the global bound its source describes, so `tighten` was
+added and the tables were measured again (#49). Parameters of the mechanism that does not run are refused instead of ignored. The
+`vqvae` quantizer states its dead-code threshold with the keyword its library supports; training is the same bit by bit.
+
+### #45 Documents of the offsets and of the residual classes (merge d728f10, 2026-12-24; [pull request 45](https://github.com/fsantibanezleal/CAOS_Teselado/pull/45))
+
+The existence theorem of the conserving offsets with its proof, both mechanisms, the measured cost against the published
+methods, and the residual classes with what the tree guard keeps under them.
+
+### #44 Residuals coded by differences and entropy classes (merge 61694f3, 2026-12-24; commits b62734a, a7f9120, 10d351a, b5cd262, 0f032f8; [pull request 44](https://github.com/fsantibanezleal/CAOS_Teselado/pull/44))
+
+The residual of the codecs with a residual grid can be coded by its differences and by entropy classes named on a pruned
+tree (`residual_coding`, description contract 1.2.0), since one table cannot follow the spread of the symbols over a field.
+It is the default of `tessellation` and `tesela`. The wrappers record the tree their base kept: `certified` over a trained
+tessellation refused to encode when the guard kept a fixed tree ([issue 43](https://github.com/fsantibanezleal/CAOS_Teselado/issues/43)). See
+[tessellation_theory.md](tessellation_theory.md), sections 8.1 and 9.1.
+
+### #41 Two published ways to hold a regional integral (merge 42ee6ee, 2026-12-24; commits 4535370, 11b85c2, 14daf97; [pull request 41](https://github.com/fsantibanezleal/CAOS_Teselado/pull/41))
+
+`running-budget` gives each value the bound the remaining error budget of its region allows; `restore` codes at a finer
+bound and stores the source values of the regions still out of tolerance. Both keep the pointwise bound and every region
+integral, so the certified recovery is compared with methods that give the same guarantees.
+
+### #40 Every region integral held by the offset of the quantizer (merge 30f9178, 2026-12-24; commits de7f49b, 5a4699a, 65dde36, 18f6f69, 83fd022, b7968b1, 41bf790, 2263b15; [pull request 40](https://github.com/fsantibanezleal/CAOS_Teselado/pull/40))
+
+Where the base codec has a residual grid, the region's integral is held by one of K offsets of the quantizer, with no
+projection, targets, tightened base or refinement. Why: a shifted grid sweeps a region's error through the tolerance while
+every value keeps its bound, so conservation costs a small stream of indices; the projection of 0.01.003 cost 2 to 19
+percent over plain Lorenzo on the fields where it was measured. `offset-grid` gives the reference for that price. See
+[certified_recovery_theory.md](certified_recovery_theory.md), sections 2 to 4.
 
 ## 0.01.003 (2026-12-24)
 
@@ -55,7 +105,7 @@ grid offset with the smallest mean rounding error. `beta="auto"` widens to six s
 what `fit` trains. Why: the rounding errors of a smooth field are spatially correlated, so most regions needed refinement
 ([issue 22](https://github.com/fsantibanezleal/CAOS_Teselado/issues/22)). On 12 held-out turbulent radiative layer fields the rate over Lorenzo at eps 1e-2, 1e-3 and 1e-4
 of the range is 1.073, 1.044 and 1.027 (1.480, 1.184 and 1.094 with 0.01.001 on the same fields), worst error 0.9984 eps and
-worst integral error 0.9889 tau. See [certified_recovery_theory.md](certified_recovery_theory.md), section 5.1.
+worst integral error 0.9889 tau. See [certified_recovery_theory.md](certified_recovery_theory.md), section 6.5.
 
 ## 0.01.001 (2026-12-22)
 
@@ -139,7 +189,7 @@ the authors with release 0.01.000 on 36 held-out fields), because Lorenzo's froz
 integral off by about 49 tolerances. With the anchor six fields measured 1.419, 1.189 and 1.080 against 2.438, 1.477 and
 1.338 without it ([pull request 6](https://github.com/fsantibanezleal/CAOS_Teselado/pull/6)). A spec test that asked for a ratio of
 0.6 on a synthetic field measured 0.688 and was kept as a strict expected failure, then replaced by a test at the measured
-threshold (673db63). See [certified_recovery_theory.md](certified_recovery_theory.md) section 5.
+threshold (673db63). See [certified_recovery_theory.md](certified_recovery_theory.md) section 6.4.
 
 ### #5 Learned tokenizers (merge 9fdcfe8, 2026-12-18; commits 86be199, 0c8ddea, e648a67)
 

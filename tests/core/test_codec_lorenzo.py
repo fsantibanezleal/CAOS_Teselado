@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 import pytest
-from conftest import smooth_field
+from field_helpers import resealed, smooth_field
 
 from teselado.codecs import EscapeCoder, available, check_input, get, register
 from teselado.codecs.base import Codec
@@ -177,7 +177,7 @@ def test_decode_on_another_domain_raises(rng):
     other = type("X", (), {})
     desc.header["codec"]["id"] = "other"
     with pytest.raises(DescriptionError, match="codec"):
-        c.decode(desc, Domain.grid((12, 12)))
+        c.decode(resealed(desc.header, desc.streams), Domain.grid((12, 12)))
     del other
 
 

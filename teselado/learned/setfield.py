@@ -42,6 +42,7 @@ from teselado.entropy import decode_ints, encode_ints
 from teselado.learned.base import DomainCache, LearnedCodec, distinct_domains, relative_l2
 from teselado.learned.nets import deterministic_cpu, span_of
 from teselado.quantize import dequantize, dual_quantize
+from teselado.residual_coding import pop_mode, scan_layout
 from teselado.tree import KdTree
 
 LEVELS = (8, 8, 8, 5, 5, 5)
@@ -165,6 +166,7 @@ class SetFieldCodec(LearnedCodec):
     """
 
     id = "set-field"
+    residual_grid = True
     KINDS = ("grid", "latlon", "mesh2d", "pointcloud")
     default_batch = 128
     multi_domain = True
@@ -181,6 +183,7 @@ class SetFieldCodec(LearnedCodec):
             "leaf": check_patch_param(params, "leaf", 256, 16, 4096),
             "width": check_patch_param(params, "width", 128, 8, 512),
             "siren_width": check_patch_param(params, "siren_width", 64, 8, 256),
+            **pop_mode(params),
         }
         if params:
             raise ValueError(f"unknown set-field parameters {sorted(params)}")
@@ -236,7 +239,7 @@ class SetFieldCodec(LearnedCodec):
                                   torch.from_numpy(tess.mask[sl]))
                 idx[sl] = module.quantize(z)[1].numpy()
         pred = self._predict(tess, idx, mhat, module, domain)
-        res = code_residual(flat, pred, eps)
+        res = code_residual(flat, pred, eps, scan_layout(domain), self.residual_mode)
         return [
             StreamSpec("symbols", "symbols", "ans-static", tess.n, encode_ints(idx)),
             StreamSpec("side", "side", "ans-static", tess.n, mean_bytes),
@@ -244,6 +247,11 @@ class SetFieldCodec(LearnedCodec):
         ]
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
+        pred = self._prediction(streams, domain, eps, params)
+        want = domain.shape if domain.shape is not None else (domain.n_values,)
+        return decode_residual(pred.reshape(want), streams, eps, scan_layout(domain)).astype(dtype)
+
+    def _prediction(self, streams, domain: Domain, eps: float, params) -> np.ndarray:
         module = self._need_module(domain, params)
         for name in ("symbols", "side", "residual"):
             if name not in streams:
@@ -253,9 +261,7 @@ class SetFieldCodec(LearnedCodec):
         if idx.size and (int(idx.min()) < 0 or int(idx.max()) >= module.fsq.codebook_size):
             raise ValueError("the symbols stream holds a symbol outside the codebook")
         mhat = self._read_means(tess, streams["side"], eps)
-        pred = self._predict(tess, idx, mhat, module, domain)
-        want = domain.shape if domain.shape is not None else (domain.n_values,)
-        return decode_residual(pred.reshape(want), streams, eps).astype(dtype)
+        return self._predict(tess, idx, mhat, module, domain)
 
     # training -----------------------------------------------------------------------------------------------------
     def _scale_range(self, fields, domain, lo, hi):

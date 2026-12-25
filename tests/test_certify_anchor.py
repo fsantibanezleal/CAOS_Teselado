@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "certify"))
 
+from field_helpers import resealed  # noqa: E402
 from helpers import integral_errors, mesh_domain, power_law_field, region_weights  # noqa: E402
 
 import teselado.certify as certify  # noqa: E402
@@ -91,7 +92,7 @@ def _check_holds(codec, desc, x, dom, eps, tau, labels, lab, n_regions):
 def test_anchor_keeps_bound_and_integrals(case, anchor):
     _, x, dom, params, labels = case
     eps, tau, lab, n_regions = _eps_tau(x, dom, params, labels)
-    codec = get("certified", anchor=anchor, **params)
+    codec = get("certified", mechanism="projection", anchor=anchor, **params)  # the anchor is its own
     desc = codec.encode(x, dom, eps, tau=tau, labels=labels)
     _check_holds(codec, desc, x, dom, eps, tau, labels, lab, n_regions)
     chosen = desc.header["codec"]["params"]["anchor"]
@@ -161,7 +162,7 @@ def _with_params(desc, **changes):
             header["codec"]["params"].pop(k, None)
         else:
             header["codec"]["params"][k] = v
-    return Description(header, list(desc.streams))
+    return resealed(header, desc.streams)
 
 
 def test_decoder_refuses_auto_anchor():

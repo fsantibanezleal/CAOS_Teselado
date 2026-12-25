@@ -61,6 +61,20 @@ def empirical_entropy_bits(symbols) -> float:
     return float(-(counts * np.log2(p)).sum())
 
 
+def _count(s: np.ndarray):
+    """``np.unique(s, return_inverse=True, return_counts=True)``, by counting when the symbols span a short range
+    (several times faster: the adaptive residual coding encodes many candidate streams)."""
+    lo, hi = int(s.min()), int(s.max())
+    if hi - lo >= max(1024, 2 * s.size):
+        return np.unique(s, return_inverse=True, return_counts=True)
+    shifted = s - lo
+    hist = np.bincount(shifted, minlength=hi - lo + 1)
+    present = np.flatnonzero(hist)
+    index = np.zeros(hist.size, dtype=np.int64)
+    index[present] = np.arange(present.size)
+    return present + lo, index[shifted], hist[present]
+
+
 def encode_ints(symbols) -> bytes:
     """Encode int64 symbols with a static model and an ANS coder.
 
@@ -76,7 +90,7 @@ def encode_ints(symbols) -> bytes:
     if s.size == 0:
         _put_varint(out, 0)
         return bytes(out)
-    values, inverse, counts = np.unique(s, return_inverse=True, return_counts=True)
+    values, inverse, counts = _count(s)
     _put_varint(out, int(values.size))
     vals = values.tolist()
     _put_varint(out, _zigzag(vals[0]))
