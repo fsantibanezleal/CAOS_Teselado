@@ -20,7 +20,7 @@ pip install "teselado[learned]"       # + the learned codecs and the torch decod
 pip install "teselado[dev]"           # + pytest, ruff, jsonschema, build, scipy (to run the tests)
 ```
 
-Extras combine: `pip install "teselado[codecs,learned]"`. This guide describes release 0.01.003 (PyPI 0.1.3). To work on the
+Extras combine: `pip install "teselado[codecs,learned]"`. This guide describes release 0.01.004 (PyPI 0.1.4). To work on the
 source, install from a clone of the repository, `pip install -e ".[dev,codecs,learned]"`. For a CPU-only torch, install it first from the
 PyTorch CPU index (`pip install torch --index-url https://download.pytorch.org/whl/cpu`) as the CI does.
 
