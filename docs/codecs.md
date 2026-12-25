@@ -73,16 +73,28 @@ exists to give the scale of the rate, not as a product feature.
 ### `sz3`, `zfp`, `sperr`
 
 The established compressors of reference 2, 3 and 4, wrapped in the container. Each compresses the field, the base class
-decodes it and escapes any value still outside `eps` in the source dtype. Meshes and point clouds are passed to the library as
-a 1D array along `point_order(domain)`.
+decodes it and escapes any value still outside `eps` in the source dtype. A mesh or a point cloud is passed to the library as
+a 1D array, along `point_order(domain)` (the Morton order of its points) or in the order its values are stored.
 
 | Id | Mode | Notes |
 |---|---|---|
 | `sz3` | absolute error at `eps` | Through `pysz` |
 | `zfp` | fixed accuracy, tolerance `eps` | The mode is conservative: the measured error is 0.19 to 0.34 of `eps` on the fields of the rate table below (release 0.01.003) |
-| `sperr` | point-wise absolute at `eps`, through the HDF5 filter | A 1D array, or any array with an axis of size 1, makes the filter fail and can crash the process, so the codec raises `NotApplicableError` for `ndim < 2` and for any axis below 2 |
+| `sperr` | point-wise absolute at `eps`, through the HDF5 filter, which is told the sides of the array | A 1D array, or any array with an axis of size 1, makes the filter fail and can crash the process, so the codec raises `NotApplicableError` for `ndim < 2` and for any axis below 2 |
 
-Parameters: none. Streams: `external` (role external, coder external), `escapes`. Extra: `codecs` (`pysz`, `zfpy`,
+Parameters:
+
+* `value_order` of `sz3` and `zfp`: `"morton"` (default) or `"stored"`, the order of the values of a mesh or a point cloud.
+  Neither wins on every field: at 1e-3 SZ3 takes 12.444 bits per value along Morton and 11.838 as stored on `mesh2d` of
+  the table below, 10.686 and 11.909 on `pointcloud`, so a comparison chooses on fields it does not report. A grid has one
+  order and the parameter changes nothing there. The header records only `"stored"`.
+* `side_order` of `sperr`: `"array"` (default) or `"reversed"`. HDF5 names the sides of an array slowest first and the filter
+  reads them fastest first unless it is told so. Releases up to 0.01.005 did not tell it: a field whose sides differ reached
+  the library scrambled and cost 1.4 to 7 times the bits on the grids of the table below, with the bound held
+  ([issue 63](https://github.com/fsantibanezleal/CAOS_Teselado/issues/63)). The header records `"array"`; one without the key
+  is read as `"reversed"`, also in the `base_params` of `certified`, so earlier descriptions decode to the same values.
+
+Streams: `external` (role external, coder external), `escapes`. Extra: `codecs` (`pysz`, `zfpy`,
 `hdf5plugin`, `h5py`). The libraries are imported when the codec is constructed; a missing one raises `ImportError` naming
 `pip install teselado[codecs]`.
 
@@ -181,7 +193,7 @@ best uniform degree, priced with the real coder, so it is never larger than its 
 ### Measured rates of the codecs above
 
 Payload bits per value on the synthetic fields of the repository's codec tests, measured by the authors with release
-0.01.003. Each cell is `fitted(codec, domain)` encoding `field_for(domain)` on `make_domain(kind)`, all three from
+0.01.003, and the row `sperr` with release 0.01.006. Each cell is `fitted(codec, domain)` encoding `field_for(domain)` on `make_domain(kind)`, all three from
 [`tests/codecs/codec_cases.py`](../tests/codecs/codec_cases.py), with eps as the fraction of the value range shown
 (`field_for` adds 1 percent noise; `grid2` is 128 x 96, `grid1` 1000 values, `grid3` 20 x 18 x 17, `latlon` 45 x 60,
 `mesh2d` 396 nodes, `pointcloud` 700 points; `shape-gain-vq` uses 5 codebook bits). These are test fields, not the product's
@@ -193,7 +205,7 @@ cases.
 | zstd (float64) | 61.424 | 61.424 | 61.424 | 60.984 | 61.763 | 61.701 | 62.566 | 62.000 |
 | sz3 | 0.667 | 3.459 | 7.056 | 4.912 | 6.098 | 3.893 | 12.444 | 10.686 |
 | zfp | 5.651 | 8.651 | 11.651 | 12.800 | 11.116 | 9.505 | 14.869 | 14.354 |
-| sperr | 2.583 | 5.852 | 9.139 | n/a | 8.716 | 6.421 | n/a | n/a |
+| sperr | 0.370 | 3.376 | 6.652 | n/a | 4.813 | 4.047 | n/a | n/a |
 | patch-pca | 1.068 | 2.539 | 5.908 | 4.760 | 2.892 | 4.367 | n/a | n/a |
 | shape-gain-vq (5 bits) | 1.360 | 4.077 | 7.884 | 5.344 | 4.080 | 5.476 | n/a | n/a |
 | legendre | 0.760 | 3.273 | 7.541 | 7.384 | 7.043 | 4.207 | 11.879 | 8.766 |

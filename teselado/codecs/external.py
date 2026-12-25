@@ -3,7 +3,8 @@
 The libraries are optional (extra ``codecs``) and imported when a codec is constructed, never at ``import teselado``.
 Every error-bounded wrapper compresses the field, decodes it inside ``encode`` and lets the base class escape any value
 still outside eps in the source dtype (the three libraries hold their bound on the smooth test fields: no escapes).
-Mesh and point-cloud values are compressed as a 1D array along ``point_order(domain)``.
+Mesh and point-cloud values are compressed as a 1D array, along ``point_order(domain)`` or in the order they are stored
+(``value_order``).
 """
 from __future__ import annotations
 
@@ -18,6 +19,16 @@ from teselado.codecs.errors import NotApplicableError
 from teselado.description import StreamSpec
 from teselado.domain import Domain
 from teselado.tree import point_order
+
+
+def _choice(codec_id: str, params: dict[str, Any], key: str, values: tuple[str, ...]) -> dict[str, Any]:
+    """The one parameter of a wrapper, ``values[0]`` by default."""
+    value = params.pop(key, values[0])
+    if params:
+        raise ValueError(f"unknown {codec_id} parameters {sorted(params)}")
+    if value not in values:
+        raise ValueError(f"{codec_id} {key} must be one of {list(values)}, got {value!r}")
+    return {key: value}
 
 
 def _import(codec_id: str, *modules: str):
@@ -44,19 +55,22 @@ class _External(Codec):
         super().__init__(**params)
 
     @staticmethod
-    def _to_array(x: np.ndarray, domain: Domain) -> np.ndarray:
+    def _to_array(x: np.ndarray, domain: Domain, value_order: str = "morton") -> np.ndarray:
         if domain.kind in ("grid", "latlon"):
             return np.ascontiguousarray(x)
-        return np.ascontiguousarray(x.reshape(-1)[point_order(domain)])
+        flat = x.reshape(-1)
+        return np.ascontiguousarray(flat if value_order == "stored" else flat[point_order(domain)])
 
     @staticmethod
     def _array_shape(domain: Domain) -> tuple[int, ...]:
         return tuple(domain.shape) if domain.kind in ("grid", "latlon") else (domain.n_values,)
 
     @staticmethod
-    def _from_array(a: np.ndarray, domain: Domain) -> np.ndarray:
+    def _from_array(a: np.ndarray, domain: Domain, value_order: str = "morton") -> np.ndarray:
         if domain.kind in ("grid", "latlon"):
             return a
+        if value_order == "stored":
+            return a.reshape(-1)
         out = np.empty(a.size, dtype=a.dtype)
         out[point_order(domain)] = a.reshape(-1)
         return out
@@ -117,17 +131,22 @@ class ZstdCodec(_External):
 
 @register
 class Sz3Codec(_External):
-    """SZ3 in absolute-error mode at eps."""
+    """SZ3 in absolute-error mode at eps. ``value_order`` is the order in which the values of a mesh or a point cloud
+    are given to the library: ``"morton"`` (default) or ``"stored"``, their own; a grid has one order."""
 
     id = "sz3"
     libs = ("pysz",)
+
+    @classmethod
+    def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
+        return _choice(cls.id, params, "value_order", ("morton", "stored"))
 
     def _encode(self, x: np.ndarray, domain: Domain, eps: float) -> list[StreamSpec]:
         (pysz,) = self._mods
         cfg = pysz.szConfig()
         cfg.errorBoundMode = pysz.szErrorBoundMode.ABS
         cfg.absErrorBound = eps
-        comp, _ = pysz.sz.compress(self._to_array(x, domain), cfg)
+        comp, _ = pysz.sz.compress(self._to_array(x, domain, self._params["value_order"]), cfg)
         return self._stream(x, np.asarray(comp, dtype=np.uint8).tobytes())
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
@@ -138,19 +157,25 @@ class Sz3Codec(_External):
             a, _ = pysz.sz.decompress(data, dtype.type, shape)
         except Exception as exc:  # the library raises its own types on a corrupt stream
             raise ValueError(f"SZ3 cannot decode the stream: {exc}") from exc
-        return self._from_array(self._check_out(np.asarray(a), shape), domain)
+        return self._from_array(self._check_out(np.asarray(a), shape), domain, params["value_order"])
 
 
 @register
 class ZfpCodec(_External):
-    """ZFP in fixed-accuracy mode, tolerance eps (the mode is conservative: the measured error is below eps)."""
+    """ZFP in fixed-accuracy mode, tolerance eps (the mode is conservative: the measured error is below eps).
+    ``value_order`` as in :class:`Sz3Codec`."""
 
     id = "zfp"
     libs = ("zfpy",)
 
+    @classmethod
+    def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
+        return _choice(cls.id, params, "value_order", ("morton", "stored"))
+
     def _encode(self, x: np.ndarray, domain: Domain, eps: float) -> list[StreamSpec]:
         (zfpy,) = self._mods
-        return self._stream(x, zfpy.compress_numpy(self._to_array(x, domain), tolerance=eps))
+        a = self._to_array(x, domain, self._params["value_order"])
+        return self._stream(x, zfpy.compress_numpy(a, tolerance=eps))
 
     def _decode(self, streams, domain: Domain, eps: float, dtype: np.dtype, params) -> np.ndarray:
         (zfpy,) = self._mods
@@ -161,7 +186,7 @@ class ZfpCodec(_External):
             raise ValueError(f"ZFP cannot decode the stream: {exc}") from exc
         if a.dtype != dtype:
             raise ValueError(f"the ZFP stream holds {a.dtype}, expected {dtype}")
-        return self._from_array(self._check_out(a, shape), domain)
+        return self._from_array(self._check_out(a, shape), domain, params["value_order"])
 
 
 @register
@@ -169,10 +194,17 @@ class SperrCodec(_External):
     """SPERR in point-wise absolute mode at eps, through the HDF5 filter (one chunk, an in-memory file).
 
     The library refuses (and can crash on) 1D arrays and arrays with an axis of size 1; those are NotApplicable.
+    The filter reads the sides of a chunk fastest first, the reverse of HDF5 and numpy, unless it is told otherwise:
+    ``side_order="array"`` (default) gives it the sides of the array. ``"reversed"`` is what releases up to 0.1.5
+    wrote, a scrambled field when the sides differ, kept so that their descriptions decode.
     """
 
     id = "sperr"
     libs = ("h5py", "hdf5plugin")
+
+    @classmethod
+    def _validate_params(cls, params: dict[str, Any]) -> dict[str, Any]:
+        return _choice(cls.id, params, "side_order", ("array", "reversed"))
 
     def _check_shape(self, domain: Domain) -> tuple[int, ...]:
         shape = self._array_shape(domain)
@@ -187,7 +219,8 @@ class SperrCodec(_External):
         self._check_shape(domain)
         a = self._to_array(x, domain)
         with h5py.File(io.BytesIO(), "w") as f:
-            ds = f.create_dataset("d", data=a, chunks=a.shape, **plugin.Sperr(absolute=eps))
+            sperr = plugin.Sperr(absolute=eps, swap=self._params["side_order"] == "array")
+            ds = f.create_dataset("d", data=a, chunks=a.shape, **sperr)
             f.flush()
             _, chunk = ds.id.read_direct_chunk((0,) * a.ndim)
         return self._stream(x, chunk)
@@ -198,7 +231,8 @@ class SperrCodec(_External):
         data = self._take(streams)
         try:
             with h5py.File(io.BytesIO(), "w") as f:
-                ds = f.create_dataset("d", shape=shape, dtype=dtype, chunks=shape, **plugin.Sperr(absolute=eps))
+                sperr = plugin.Sperr(absolute=eps, swap=params["side_order"] == "array")
+                ds = f.create_dataset("d", shape=shape, dtype=dtype, chunks=shape, **sperr)
                 ds.id.write_direct_chunk((0,) * len(shape), data)
                 a = ds[...]
         except (OSError, RuntimeError) as exc:
